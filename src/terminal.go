@@ -3,170 +3,52 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"runtime"
 
-	"github.com/gdamore/tcell/v2"
+	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
+
+	"runny/src/input"
 )
 
-var screen tcell.Screen
-
-type KeyAction int
-
-const (
-	ActionUp KeyAction = iota
-	ActionDown
-	ActionEnter
-	ActionEsc
-	ActionBackspace
-	ActionRefresh
-	ActionChar
-	ActionAutoRefresh
-)
-
-type refreshScriptsEvent struct {
-	scripts []string
+// uiIO is where Runny draws its own interface (menu, prompts, status lines).
+// Scripts always inherit os.Stdin/os.Stdout/os.Stderr, so piped data reaches them.
+type uiIO struct {
+	in, out     *os.File
+	interactive bool       // false = line mode (no terminal at all)
+	lines       lineReader // used only in line mode
 }
 
-type KeyPress struct {
-	Action  KeyAction
-	Char    rune
-	Scripts []string // non-nil for ActionAutoRefresh
+func isTerminal(f *os.File) bool {
+	return term.IsTerminal(int(f.Fd()))
 }
 
-func initTerminal() {
-	if screen != nil {
-		return
-	}
-	var err error
-	screen, err = tcell.NewScreen()
-	if err != nil {
-		_, err := fmt.Fprintf(os.Stderr, "Failed to initialise terminal: %v\n", err)
-		if err != nil {
-			return
-		}
-		os.Exit(1)
-	}
-	if err := screen.Init(); err != nil {
-		_, err := fmt.Fprintf(os.Stderr, "Failed to initialise screen: %v\n", err)
-		if err != nil {
-			return
-		}
-		os.Exit(1)
-	}
-}
-
-func finiTerminal() {
-	if screen != nil {
-		screen.Fini()
-		screen = nil
-	}
-}
-
-func readKey() KeyPress {
-	for {
-		ev := screen.PollEvent()
-		switch ev := ev.(type) {
-		case *tcell.EventKey:
-			switch ev.Key() {
-			case tcell.KeyUp:
-				return KeyPress{Action: ActionUp}
-			case tcell.KeyDown:
-				return KeyPress{Action: ActionDown}
-			case tcell.KeyEnter:
-				return KeyPress{Action: ActionEnter}
-			case tcell.KeyEscape:
-				return KeyPress{Action: ActionEsc}
-			case tcell.KeyCtrlC:
-				return KeyPress{Action: ActionEsc}
-			case tcell.KeyBackspace, tcell.KeyBackspace2:
-				return KeyPress{Action: ActionBackspace}
-			case tcell.KeyF5:
-				return KeyPress{Action: ActionRefresh}
-			case tcell.KeyRune:
-				return KeyPress{Action: ActionChar, Char: ev.Rune()}
-			default:
-			}
-		case *tcell.EventInterrupt:
-			if data, ok := ev.Data().(refreshScriptsEvent); ok {
-				return KeyPress{Action: ActionAutoRefresh, Scripts: data.scripts}
-			}
-		case *tcell.EventResize:
-			screen.Sync()
+func openUI() *uiIO {
+	u := &uiIO{in: os.Stdin, out: os.Stdout}
+	switch {
+	case isTerminal(os.Stdin) && isTerminal(os.Stdout):
+		u.interactive = true
+	// Only probe the controlling terminal when some handle is attached to one:
+	// with every handle redirected (IDE runners, CI) opening it could grab a
+	// hidden console on Windows.
+	case isTerminal(os.Stdin) || isTerminal(os.Stdout) || isTerminal(os.Stderr):
+		if in, out, err := tea.OpenTTY(); err == nil {
+			u.in, u.out, u.interactive = in, out, true
 		}
 	}
+	u.lines = lineReader{in: u.in}
+	return u
 }
 
-func clearTerminal() {
-	if screen != nil {
-		screen.Clear()
-		screen.Sync()
+func (u *uiIO) setTitle(title string) {
+	if !u.interactive {
 		return
 	}
-	// tcell is not active; use platform-specific command
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.Command("cmd", "/c", "cls")
-	} else {
-		cmd = exec.Command("clear")
-	}
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	_ = cmd.Run()
+	_, _ = fmt.Fprintf(u.out, "\033]0;%s\007", title)
 }
 
-func setTerminalTitle(title string) {
-	_, err := fmt.Fprintf(os.Stdout, "\033]0;%s\007", title)
-	if err != nil {
-		return
+func (u *uiIO) waitPrompt(cancel <-chan struct{}) input.Action {
+	if u.interactive {
+		return input.WaitPromptKey(u.in, cancel)
 	}
-}
-
-func getTerminalWidth() int {
-	if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 {
-		return w
-	}
-	if screen != nil {
-		w, _ := screen.Size()
-		if w > 0 {
-			return w
-		}
-	}
-	return 120
-}
-
-func getTerminalHeight() int {
-	if _, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && h > 0 {
-		return h
-	}
-	if screen != nil {
-		_, h := screen.Size()
-		if h > 0 {
-			return h
-		}
-	}
-	return 40
-}
-
-func getMaxVisibleItems() int {
-	h := getTerminalHeight() - 8
-	if h < 5 {
-		return 5
-	}
-	return h
-}
-
-func resizeTerminalWidth(cols int) {
-	if runtime.GOOS != "windows" {
-		return
-	}
-	rows := getTerminalHeight()
-	if rows <= 0 {
-		rows = 40
-	}
-	_, err := fmt.Fprintf(os.Stdout, "\033[8;%d;%dt", rows, cols)
-	if err != nil {
-		return
-	}
+	return u.lines.prompt(cancel)
 }

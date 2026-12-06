@@ -31,7 +31,7 @@ func main() {
 	}
 	exeDir = filepath.Dir(exe)
 
-	originalWidth := getTerminalWidth()
+	ui := openUI()
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -63,7 +63,7 @@ func main() {
 			if info, err := os.Stat(script); err == nil && !info.IsDir() {
 				cfg := core.LoadConfig(exeDir)
 				for {
-					action := runScript(script, originalWidth, exeDir, directRunPrompt, cfg)
+					action := runScript(ui, script, exeDir, directRunPrompt, cfg)
 					if action == input.ActionEnter || action == input.ActionRestart {
 						continue
 					}
@@ -74,11 +74,11 @@ func main() {
 		}
 	}
 
-	mainLoop(originalWidth)
+	mainLoop(ui)
 }
 
 // mainLoop runs the interactive script launcher loop.
-func mainLoop(originalWidth int) {
+func mainLoop(ui *uiIO) {
 	cfg := core.LoadConfig(exeDir)
 	searchRoots := cfg.SearchDirectory
 	if len(searchRoots) == 0 {
@@ -89,12 +89,11 @@ func mainLoop(originalWidth int) {
 		scripts := core.FindAllScripts(searchRoots, cfg)
 
 		if len(scripts) == 0 {
-			clearTerminal()
-			fmt.Printf("No Python scripts found in:\n  %s\n\nPlease select a directory to search.\n", strings.Join(searchRoots, "\n  "))
+			fmt.Fprintf(ui.out, "No Python scripts found in:\n  %s\n\nPlease select a directory to search.\n", strings.Join(searchRoots, "\n  "))
 
-			newDir := core.PickDirectory()
+			newDir := core.PickDirectory(ui.in, ui.out)
 			if newDir == "" {
-				fmt.Println("Exiting launcher.")
+				fmt.Fprintln(ui.out, "Exiting launcher.")
 				return
 			}
 
@@ -103,21 +102,21 @@ func mainLoop(originalWidth int) {
 			continue
 		}
 
-		selected, ok := chooseScript(scripts, searchRoots, cfg)
+		selected, ok := chooseScript(ui, scripts, searchRoots, cfg)
 		if !ok {
-			fmt.Println("Exiting launcher.")
+			fmt.Fprintln(ui.out, "Exiting launcher.")
 			return
 		}
 
 		for {
-			action := runScript(selected, originalWidth, exeDir, defaultPrompt, cfg)
+			action := runScript(ui, selected, exeDir, defaultPrompt, cfg)
 			if action == input.ActionRestart {
 				continue
 			}
 			if action == input.ActionEnter {
 				break
 			}
-			fmt.Println("Exiting launcher.")
+			fmt.Fprintln(ui.out, "Exiting launcher.")
 			return
 		}
 	}

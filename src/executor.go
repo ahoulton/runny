@@ -15,7 +15,7 @@ import (
 	"runny/src/input"
 )
 
-func runScript(script string, originalWidth int, appExeDir, promptText string, cfg core.Config) input.Action {
+func runScript(ui *uiIO, script, appExeDir, promptText string, cfg core.Config) input.Action {
 	filename := filepath.Base(script)
 	ext := strings.ToLower(filepath.Ext(script))
 	isPyw := ext == ".pyw"
@@ -24,21 +24,15 @@ func runScript(script string, originalWidth int, appExeDir, promptText string, c
 
 	pythonExe := core.FindPythonForScript(script, appExeDir, usePythonW, cfg)
 
-	finiTerminal()
-
-	resizeTerminalWidth(originalWidth)
-
-	setTerminalTitle("Runny (" + filename + ")")
-
-	clearTerminal()
+	ui.setTitle("Runny (" + filename + ")")
 
 	if isPyw {
-		return runBackground(pythonExe, script, filename, promptText)
+		return runBackground(ui, pythonExe, script, filename, promptText)
 	}
-	return runForeground(pythonExe, script, filename, promptText)
+	return runForeground(ui, pythonExe, script, filename, promptText)
 }
 
-func runForeground(pythonExe, script, filename, promptText string) input.Action {
+func runForeground(ui *uiIO, pythonExe, script, filename, promptText string) input.Action {
 	cmd := exec.Command(pythonExe, script)
 	cmd.Dir = filepath.Dir(script)
 	cmd.Stdin = os.Stdin
@@ -59,17 +53,17 @@ func runForeground(pythonExe, script, filename, promptText string) input.Action 
 			exitCode := exitErr.ExitCode()
 			// Exit code -1 on Unix (signal), 0xC000013A on Windows (STATUS_CONTROL_C_EXIT)
 			if exitCode == -1 || (runtime.GOOS == "windows" && exitCode == 3221225786) {
-				fmt.Printf("%s interrupted by user.\n", filename)
+				fmt.Fprintf(ui.out, "%s interrupted by user.\n", filename)
 			} else {
-				fmt.Printf("%s exited with an error code: %d\n", filename, exitCode)
+				fmt.Fprintf(ui.out, "%s exited with an error code: %d\n", filename, exitCode)
 			}
 		}
 	}
 
-	fmt.Println()
-	fmt.Println(promptText)
+	fmt.Fprintln(ui.out)
+	fmt.Fprintln(ui.out, promptText)
 
-	return input.WaitPromptKey(nil)
+	return ui.waitPrompt(nil)
 }
 
 // sigInterrupt converts a SIGINT notification channel into a cancel channel
@@ -90,7 +84,7 @@ func sigInterrupt(sigCh <-chan os.Signal) (cancel <-chan struct{}, stop func()) 
 
 // runBackground starts a .pyw script as a managed background process.
 // The script stays a child of Runny: pressing Ctrl+C at the prompt kills it.
-func runBackground(pythonExe, script, filename, promptText string) input.Action {
+func runBackground(ui *uiIO, pythonExe, script, filename, promptText string) input.Action {
 	cmd := exec.Command(pythonExe, script)
 	cmd.Dir = filepath.Dir(script)
 	cmd.Stdout = nil
@@ -99,8 +93,8 @@ func runBackground(pythonExe, script, filename, promptText string) input.Action 
 
 	err := cmd.Start()
 	if err != nil {
-		fmt.Printf("Failed to start %s: %v\n", filename, err)
-		return input.WaitPromptKey(nil)
+		fmt.Fprintf(ui.out, "Failed to start %s: %v\n", filename, err)
+		return ui.waitPrompt(nil)
 	}
 
 	// Reap the child process in a goroutine to prevent zombies on Unix
@@ -109,7 +103,7 @@ func runBackground(pythonExe, script, filename, promptText string) input.Action 
 		if err != nil {
 		}
 	}()
-	fmt.Printf("%s started as a background task.\n", filename)
+	fmt.Fprintf(ui.out, "%s started as a background task.\n", filename)
 
 	// Catch Ctrl+C. On Windows it arrives as a console control event rather
 	// than console input, so route it through a cancel channel that
@@ -117,7 +111,7 @@ func runBackground(pythonExe, script, filename, promptText string) input.Action 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT)
 	cancel, stop := sigInterrupt(sigCh)
-	action := input.WaitPromptKey(cancel)
+	action := ui.waitPrompt(cancel)
 	stop()
 	signal.Stop(sigCh)
 	signal.Reset(syscall.SIGINT)
@@ -131,7 +125,7 @@ func runBackground(pythonExe, script, filename, promptText string) input.Action 
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}
-	fmt.Println()
-	fmt.Println(promptText)
-	return input.WaitPromptKey(nil)
+	fmt.Fprintln(ui.out)
+	fmt.Fprintln(ui.out, promptText)
+	return ui.waitPrompt(nil)
 }

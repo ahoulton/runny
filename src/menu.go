@@ -1,156 +1,216 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
-	"github.com/gdamore/tcell/v2"
+	tea "charm.land/bubbletea/v2"
 
 	"runny/src/core"
 )
 
-// chooseScript presents the interactive TUI menu and returns the selected script path.
+// chooseScript presents the interactive menu and returns the selected script path.
 // Returns the selected path and true, or empty string and false if the user exits.
-func chooseScript(scripts []string, searchRoots []string, cfg core.Config) (string, bool) {
-	initTerminal()
-	defer finiTerminal()
-
-	autoRefresh := cfg.AutoRefresh != nil && *cfg.AutoRefresh
-	if autoRefresh {
-		stop := startAutoRefresh(searchRoots, cfg, scripts)
-		defer stop()
+func chooseScript(ui *uiIO, scripts, searchRoots []string, cfg core.Config) (string, bool) {
+	if !ui.interactive {
+		return chooseScriptLine(ui, scripts, searchRoots)
 	}
-	setTerminalTitle("Runny")
 
-	var query string
-	selectedIndex := 0
-	scrollOffset := 0
+	ui.setTitle("Runny")
+	m := &menuModel{
+		scripts:     scripts,
+		searchRoots: searchRoots,
+		cfg:         cfg,
+		autoRefresh: cfg.AutoRefresh != nil && *cfg.AutoRefresh,
+	}
+	_, err := tea.NewProgram(m, tea.WithInput(ui.in), tea.WithOutput(ui.out)).Run()
+	if errors.Is(err, tea.ErrInterrupted) {
+		return "", false
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Failed to initialise terminal: %v\n", err)
+		os.Exit(1)
+	}
+	return m.choice, m.choice != ""
+}
 
-	for {
-		filtered := filterScripts(scripts, query)
+type scriptsScannedMsg []string
 
-		if len(filtered) == 0 {
-			selectedIndex = 0
-		} else if selectedIndex >= len(filtered) {
-			selectedIndex = len(filtered) - 1
-		}
-
-		drawMenu(filtered, searchRoots, query, selectedIndex, &scrollOffset, autoRefresh)
-		kp := readKey()
-
-		switch kp.Action {
-		case ActionUp:
-			if len(filtered) > 0 {
-				selectedIndex = (selectedIndex - 1 + len(filtered)) % len(filtered)
-			}
-		case ActionDown:
-			if len(filtered) > 0 {
-				selectedIndex = (selectedIndex + 1) % len(filtered)
-			}
-		case ActionEnter:
-			if len(filtered) > 0 {
-				return filtered[selectedIndex], true
-			}
-		case ActionEsc:
-			return "", false
-		case ActionRefresh:
-			if !autoRefresh {
-				var prevSelected string
-				if selectedIndex >= 0 && selectedIndex < len(filtered) {
-					prevSelected = filtered[selectedIndex]
-				}
-				scripts = core.FindAllScripts(searchRoots, cfg)
-				if prevSelected != "" {
-					for i, s := range filterScripts(scripts, query) {
-						if s == prevSelected {
-							selectedIndex = i
-							break
-						}
-					}
-				}
-			}
-		case ActionAutoRefresh:
-			if autoRefresh {
-				var prevSelected string
-				if selectedIndex >= 0 && selectedIndex < len(filtered) {
-					prevSelected = filtered[selectedIndex]
-				}
-				scripts = kp.Scripts
-				if prevSelected != "" {
-					for i, s := range filterScripts(scripts, query) {
-						if s == prevSelected {
-							selectedIndex = i
-							break
-						}
-					}
-				}
-			}
-		case ActionBackspace:
-			if len(query) > 0 {
-				_, size := utf8.DecodeLastRuneInString(query)
-				query = query[:len(query)-size]
-				selectedIndex = 0
-				scrollOffset = 0
-			}
-		case ActionChar:
-			query += string(kp.Char)
-			selectedIndex = 0
-			scrollOffset = 0
-		}
+// scanAfter rescans 2 seconds after the previous scan finished, so scans never
+// run back to back.
+func scanAfter(roots []string, cfg core.Config) tea.Cmd {
+	return func() tea.Msg {
+		time.Sleep(2 * time.Second)
+		return scriptsScannedMsg(core.FindAllScripts(roots, cfg))
 	}
 }
 
-// startAutoRefresh starts a background worker that polls for script changes.
-// Scans are scheduled 2 seconds after the previous scan finishes to avoid back-to-back runs.
-// Stopping the worker signals the quit channel without blocking menu exit.
-func startAutoRefresh(searchRoots []string, cfg core.Config, initial []string) func() {
-	quit := make(chan struct{})
+type menuModel struct {
+	scripts      []string
+	searchRoots  []string
+	cfg          core.Config
+	autoRefresh  bool
+	query        string
+	selected     int
+	scrollOffset int
+	height       int
+	choice       string
+	done         bool
+}
 
-	go func() {
-		timer := time.NewTimer(2 * time.Second)
-		defer timer.Stop()
-
-		knownScripts := initial
-		for {
-			select {
-			case <-quit:
-				return
-			case <-timer.C:
-			}
-
-			newScripts := core.FindAllScripts(searchRoots, cfg)
-
-			select {
-			case <-quit:
-				return
-			default:
-			}
-
-			if !slices.Equal(knownScripts, newScripts) {
-				s := screen
-				if s == nil {
-					return
-				}
-				err := s.PostEvent(tcell.NewEventInterrupt(refreshScriptsEvent{scripts: newScripts}))
-				if err == nil {
-					knownScripts = newScripts
-				}
-			}
-
-			timer.Reset(2 * time.Second)
-		}
-	}()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			close(quit)
-		})
+func (m *menuModel) Init() tea.Cmd {
+	if m.autoRefresh {
+		return scanAfter(m.searchRoots, m.cfg)
 	}
+	return nil
+}
+
+// setScripts replaces the script list, keeping the selected path selected.
+func (m *menuModel) setScripts(next []string) {
+	var prev string
+	if filtered := filterScripts(m.scripts, m.query); m.selected < len(filtered) {
+		prev = filtered[m.selected]
+	}
+	m.scripts = next
+	if prev == "" {
+		return
+	}
+	if i := slices.Index(filterScripts(next, m.query), prev); i >= 0 {
+		m.selected = i
+	}
+}
+
+func (m *menuModel) appendQuery(s string) {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if s == "" {
+		return
+	}
+	m.query += s
+	m.selected = 0
+	m.scrollOffset = 0
+}
+
+func (m *menuModel) maxVisible() int {
+	return max(m.height-8, 5)
+}
+
+func (m *menuModel) clamp() {
+	n := len(filterScripts(m.scripts, m.query))
+	m.selected = max(min(m.selected, n-1), 0)
+
+	maxVisible := m.maxVisible()
+	if m.selected < m.scrollOffset {
+		m.scrollOffset = m.selected
+	}
+	if m.selected >= m.scrollOffset+maxVisible {
+		m.scrollOffset = m.selected - maxVisible + 1
+	}
+	m.scrollOffset = min(m.scrollOffset, max(n-maxVisible, 0))
+}
+
+func (m *menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.height = msg.Height
+	case scriptsScannedMsg:
+		if !slices.Equal(m.scripts, msg) {
+			m.setScripts(msg)
+		}
+		cmd = scanAfter(m.searchRoots, m.cfg)
+	case tea.PasteMsg:
+		m.appendQuery(msg.Content)
+	case tea.KeyPressMsg:
+		filtered := filterScripts(m.scripts, m.query)
+		switch msg.String() {
+		case "up":
+			if len(filtered) > 0 {
+				m.selected = (m.selected - 1 + len(filtered)) % len(filtered)
+			}
+		case "down":
+			if len(filtered) > 0 {
+				m.selected = (m.selected + 1) % len(filtered)
+			}
+		case "enter":
+			if len(filtered) > 0 {
+				m.choice = filtered[m.selected]
+				m.done = true
+				return m, tea.Quit
+			}
+		case "esc", "ctrl+c":
+			m.done = true
+			return m, tea.Quit
+		case "backspace":
+			if m.query != "" {
+				_, size := utf8.DecodeLastRuneInString(m.query)
+				m.query = m.query[:len(m.query)-size]
+				m.selected = 0
+				m.scrollOffset = 0
+			}
+		case "f5":
+			if !m.autoRefresh {
+				m.setScripts(core.FindAllScripts(m.searchRoots, m.cfg))
+			}
+		default:
+			if msg.Text != "" {
+				m.appendQuery(msg.Text)
+			}
+		}
+	}
+	m.clamp()
+	return m, cmd
+}
+
+func (m *menuModel) View() tea.View {
+	// An empty final frame erases the inline menu before the script starts.
+	if m.done {
+		return tea.NewView("")
+	}
+
+	header := "Use UP / DOWN to move, Enter to run, F5 to refresh, Esc to exit."
+	if m.autoRefresh {
+		header = "Use UP / DOWN to move, Enter to run, Esc to exit."
+	}
+	searchLine := "Search: " + m.query
+	if m.query == "" {
+		searchLine = "Type to search..."
+	}
+	lines := []string{header, searchLine, "", "Choose a Python script to run:"}
+
+	filtered := filterScripts(m.scripts, m.query)
+	if len(filtered) == 0 {
+		lines = append(lines, "  (No matching scripts found)")
+		return tea.NewView(strings.Join(lines, "\n"))
+	}
+
+	if m.scrollOffset > 0 {
+		lines = append(lines, "  ...")
+	}
+	visibleEnd := min(m.scrollOffset+m.maxVisible(), len(filtered))
+	for i := m.scrollOffset; i < visibleEnd; i++ {
+		rel := core.GetRelPath(filtered[i], m.searchRoots)
+		if i == m.selected {
+			lines = append(lines, "\x1b[1;32m> "+rel+"\x1b[0m")
+		} else {
+			lines = append(lines, "  "+rel)
+		}
+	}
+	if visibleEnd < len(filtered) {
+		lines = append(lines, "  ...")
+	}
+	return tea.NewView(strings.Join(lines, "\n"))
 }
 
 // filterScripts returns scripts whose filename contains the query (case-insensitive).
@@ -168,102 +228,4 @@ func filterScripts(scripts []string, query string) []string {
 		}
 	}
 	return result
-}
-
-// drawMenu renders the menu to the tcell screen.
-func drawMenu(filtered []string, searchRoots []string, query string, selectedIndex int, scrollOffset *int, autoRefresh bool) {
-	maxVisible := getMaxVisibleItems()
-
-	if selectedIndex < *scrollOffset {
-		*scrollOffset = selectedIndex
-	}
-	if selectedIndex >= *scrollOffset+maxVisible {
-		*scrollOffset = selectedIndex - maxVisible + 1
-	}
-	maxOffset := max(len(filtered)-maxVisible, 0)
-	if *scrollOffset > maxOffset {
-		*scrollOffset = maxOffset
-	}
-
-	header := "Use UP / DOWN to move, Enter to run, F5 to refresh, Esc to exit."
-	if autoRefresh {
-		header = "Use UP / DOWN to move, Enter to run, Esc to exit."
-	}
-	maxWidth := len(header)
-	searchLine := "Search: " + query
-	if query == "" {
-		searchLine = "Type to search..."
-	}
-	if len(searchLine) > maxWidth {
-		maxWidth = len(searchLine)
-	}
-
-	visibleEnd := min(*scrollOffset+maxVisible, len(filtered))
-	for i := *scrollOffset; i < visibleEnd; i++ {
-		relPath := getRelPath(filtered[i], searchRoots)
-		lineLen := len(relPath) + 2 // for "> " or "  " prefix
-		if lineLen > maxWidth {
-			maxWidth = lineLen
-		}
-	}
-
-	maxWidth += 2
-	if maxWidth < 52 {
-		maxWidth = 52
-	}
-
-	resizeTerminalWidth(maxWidth)
-
-	screen.Clear()
-
-	style := tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.ColorDefault)
-	highlightStyle := tcell.StyleDefault.Foreground(tcell.ColorGreen).Background(tcell.ColorDefault).Bold(true)
-
-	row := 0
-
-	drawString(0, row, style, header)
-	row++
-	drawString(0, row, style, searchLine)
-	row++
-	row++
-	drawString(0, row, style, "Choose a Python script to run:")
-	row++
-
-	if len(filtered) == 0 {
-		drawString(0, row, style, "  (No matching scripts found)")
-	} else {
-		if *scrollOffset > 0 {
-			drawString(0, row, style, "  ...")
-			row++
-		}
-
-		for i := *scrollOffset; i < visibleEnd; i++ {
-			relPath := getRelPath(filtered[i], searchRoots)
-			if i == selectedIndex {
-				drawString(0, row, highlightStyle, "> "+relPath)
-			} else {
-				drawString(0, row, style, "  "+relPath)
-			}
-			row++
-		}
-
-		if visibleEnd < len(filtered) {
-			drawString(0, row, style, "  ...")
-		}
-	}
-
-	screen.Show()
-}
-
-// drawString writes a string to the screen at the given position.
-func drawString(x, y int, style tcell.Style, str string) {
-	for i, ch := range str {
-		screen.SetContent(x+i, y, ch, nil, style)
-	}
-}
-
-// getRelPath returns the relative path of script from the matching search root,
-// disambiguating with root identity if relative labels collide across multiple search roots.
-func getRelPath(script string, searchRoots []string) string {
-	return core.GetRelPath(script, searchRoots)
 }

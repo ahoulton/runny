@@ -5,10 +5,12 @@ package tests
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -760,6 +762,30 @@ func TestSearchDirectoryListConfig(t *testing.T) {
 			t.Fatalf("on-disk search_directory array = %v, want [%q]", disk2.SearchDirectory, filepath.ToSlash(spaceDir))
 		}
 	})
+}
+
+// TestReadLineNoReadAhead verifies ReadLine stops at the newline, so the rest
+// of a piped stdin is left for the script that runs next.
+func TestReadLineNoReadAhead(t *testing.T) {
+	r := strings.NewReader("first\r\nsecond")
+
+	line, err := core.ReadLine(r)
+	if line != "first" || err != nil {
+		t.Fatalf("first ReadLine = %q, %v; want %q, nil", line, err, "first")
+	}
+	if r.Len() != len("second") {
+		t.Fatalf("unread bytes after first line = %d, want %d", r.Len(), len("second"))
+	}
+
+	line, err = core.ReadLine(r)
+	if line != "second" || err != nil {
+		t.Fatalf("second ReadLine = %q, %v; want %q, nil", line, err, "second")
+	}
+
+	line, err = core.ReadLine(r)
+	if line != "" || err != io.EOF {
+		t.Fatalf("ReadLine at end = %q, %v; want \"\", io.EOF", line, err)
+	}
 }
 
 func mustReadAll(t *testing.T, path string) string {

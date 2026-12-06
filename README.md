@@ -101,4 +101,4 @@ GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o runny.exe   ./src
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`, which verifies, cross-builds all six targets, and publishes them as release assets.
 
-Note: Runny takes over the terminal while it runs, so it needs a real console — not a piped shell.
+Note: Runny draws its menu inline, below your existing terminal output, and erases it when a script starts. It works with pipes: with `cmd | runny` or `runny | tee log` the menu and prompts use the controlling terminal while the script gets the piped stdin/stdout. With no terminal at all (IDE consoles, CI), it falls back to a numbered menu read line by line from stdin: enter a number to run, text to search, or a blank line to exit; at the post-run prompt, a blank line returns, `r` restarts and `q` exits.

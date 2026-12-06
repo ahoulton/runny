@@ -18,8 +18,8 @@ const (
 	ActionInterrupt
 )
 
-func WaitPromptKey(cancel <-chan struct{}) Action {
-	fd := int(os.Stdin.Fd())
+func WaitPromptKey(in *os.File, cancel <-chan struct{}) Action {
+	fd := int(in.Fd())
 
 	// Raw mode delivers single key presses (including Ctrl+C as byte 3)
 	// immediately. If it fails, fall back to line-buffered reads.
@@ -46,7 +46,7 @@ func WaitPromptKey(cancel <-chan struct{}) Action {
 			continue
 		}
 
-		n, err = os.Stdin.Read(buf[:])
+		n, err = in.Read(buf[:])
 		if err != nil || n == 0 {
 			return ActionEsc
 		}
