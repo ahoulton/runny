@@ -1,9 +1,9 @@
 package core
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -205,7 +205,7 @@ func SaveSearchDirectories(dir string, searchDirs []string) {
 
 // PickDirectory opens a native directory picker dialogue.
 // Returns the selected directory path or an empty string if cancelled.
-func PickDirectory() string {
+func PickDirectory(in io.Reader, out io.Writer) string {
 	dir, err := zenity.SelectFile(
 		zenity.Directory(),
 		zenity.Title("Select Python Script Directory"),
@@ -215,9 +215,8 @@ func PickDirectory() string {
 	}
 
 	// Fall back to text prompt on all platforms if dialogue is unavailable/cancelled
-	fmt.Print("Enter directory path to search for scripts (blank to cancel): ")
-	reader := bufio.NewReader(os.Stdin)
-	line, _ := reader.ReadString('\n')
+	fmt.Fprint(out, "Enter directory path to search for scripts (blank to cancel): ")
+	line, _ := ReadLine(in)
 	line = strings.TrimSpace(line)
 
 	if line == "" {
@@ -231,9 +230,35 @@ func PickDirectory() string {
 
 	info, err := os.Stat(absPath)
 	if err != nil || !info.IsDir() {
-		fmt.Println("Invalid directory path.")
+		fmt.Fprintln(out, "Invalid directory path.")
 		return ""
 	}
 
 	return absPath
+}
+
+// ReadLine reads one line from r a byte at a time so nothing past the newline
+// is consumed: when r is a piped stdin, the remainder belongs to the next script.
+func ReadLine(r io.Reader) (string, error) {
+	var line []byte
+	var buf [1]byte
+	for {
+		n, err := r.Read(buf[:])
+		if n > 0 {
+			if buf[0] == '\n' {
+				break
+			}
+			line = append(line, buf[0])
+		}
+		if err != nil {
+			if len(line) == 0 {
+				return "", err
+			}
+			break
+		}
+	}
+	if l := len(line); l > 0 && line[l-1] == '\r' {
+		line = line[:l-1]
+	}
+	return string(line), nil
 }

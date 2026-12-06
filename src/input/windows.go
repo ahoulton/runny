@@ -3,20 +3,19 @@
 package input
 
 import (
+	"os"
 	"syscall"
 	"unsafe"
 )
 
 var (
 	kernel32                    = syscall.NewLazyDLL("kernel32.dll")
-	procGetStdHandle            = kernel32.NewProc("GetStdHandle")
 	procReadConsoleInputW       = kernel32.NewProc("ReadConsoleInputW")
 	procFlushConsoleInputBuffer = kernel32.NewProc("FlushConsoleInputBuffer")
 	procWaitForSingleObject     = kernel32.NewProc("WaitForSingleObject")
 )
 
 const (
-	stdInputHandle = uint32(0xFFFFFFF6) // -10 (STD_INPUT_HANDLE)
 	keyEventRecord = 0x0001
 	vkReturn       = 0x0D
 	vkEscape       = 0x1B
@@ -49,8 +48,8 @@ const (
 	ActionInterrupt
 )
 
-func WaitPromptKey(cancel <-chan struct{}) Action {
-	hIn, _, _ := procGetStdHandle.Call(uintptr(stdInputHandle))
+func WaitPromptKey(in *os.File, cancel <-chan struct{}) Action {
+	hIn := in.Fd()
 	if hIn == 0 || hIn == uintptr(syscall.InvalidHandle) {
 		return ActionEnter
 	}
