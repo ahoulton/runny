@@ -4,6 +4,7 @@
 package tests
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -52,8 +53,8 @@ func TestDefaultsAppliedWhenConfigMissing(t *testing.T) {
 	if len(cfg.SearchDirectory) != 0 {
 		t.Fatalf("SearchDirectory = %v, want empty", cfg.SearchDirectory)
 	}
-	if cfg.VenvDir != core.DefaultVenvDir {
-		t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDir)
+	if !slices.Equal(cfg.VenvDir, core.DefaultVenvDirs()) {
+		t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDirs())
 	}
 	if len(cfg.ExcludedDirs) != len(core.DefaultExcludedDirs()) {
 		t.Fatalf("ExcludedDirs = %v, want built-in defaults", cfg.ExcludedDirs)
@@ -87,7 +88,7 @@ func TestOldConfigAutoUpgradesOnDisk(t *testing.T) {
 
 	cfg, _ := core.LoadConfig(dir)
 
-	if cfg.VenvDir != core.DefaultVenvDir || len(cfg.IncludedExtensions) == 0 || len(cfg.ExcludedDirs) == 0 || cfg.AutoRefresh == nil || !*cfg.AutoRefresh {
+	if !slices.Equal(cfg.VenvDir, core.DefaultVenvDirs()) || len(cfg.IncludedExtensions) == 0 || len(cfg.ExcludedDirs) == 0 || cfg.AutoRefresh == nil || !*cfg.AutoRefresh {
 		t.Fatalf("defaults not applied in memory: %+v", cfg)
 	}
 	if len(cfg.SearchDirectory) != 1 || cfg.SearchDirectory[0] != scriptDir {
@@ -98,7 +99,7 @@ func TestOldConfigAutoUpgradesOnDisk(t *testing.T) {
 	if len(disk.SearchDirectory) != 1 || disk.SearchDirectory[0] != filepath.ToSlash(scriptDir) {
 		t.Fatalf("upgrade must preserve search_directory on disk, got %v", disk.SearchDirectory)
 	}
-	if disk.VenvDir != core.DefaultVenvDir || len(disk.ExcludedDirs) == 0 || len(disk.IncludedExtensions) == 0 || disk.AutoRefresh == nil || !*disk.AutoRefresh {
+	if !slices.Equal(disk.VenvDir, core.DefaultVenvDirs()) || len(disk.ExcludedDirs) == 0 || len(disk.IncludedExtensions) == 0 || disk.AutoRefresh == nil || !*disk.AutoRefresh {
 		t.Fatalf("config file not upgraded with defaults:\n%s", mustReadAll(t, configPath))
 	}
 
@@ -142,7 +143,7 @@ func TestUpgradePreservesMissingSearchDir(t *testing.T) {
 	if len(disk.SearchDirectory) != 1 || disk.SearchDirectory[0] != filepath.ToSlash(goneDir) {
 		t.Fatalf("upgrade must not erase an unavailable search_directory, got %v", disk.SearchDirectory)
 	}
-	if len(disk.ExcludedDirs) == 0 || disk.VenvDir != core.DefaultVenvDir {
+	if len(disk.ExcludedDirs) == 0 || !slices.Equal(disk.VenvDir, core.DefaultVenvDirs()) {
 		t.Fatalf("upgrade options missing:\n%s", mustReadAll(t, configPath))
 	}
 }
@@ -449,7 +450,7 @@ func TestSavePreservesOptionsAndUpdatesSearchDir(t *testing.T) {
 	if len(disk.IncludedExtensions) != 1 || disk.IncludedExtensions[0] != ".py" {
 		t.Fatalf("included_extensions wiped by save: %v", disk.IncludedExtensions)
 	}
-	if disk.VenvDir != "virtual" {
+	if !slices.Equal(disk.VenvDir, core.VenvDirs{"virtual"}) {
 		t.Fatalf("venv_dir wiped by save: %q", disk.VenvDir)
 	}
 	if disk.PythonExecutable != "custom.exe" {
@@ -470,7 +471,7 @@ func TestSaveCreatesConfigWithFullOptions(t *testing.T) {
 	if len(disk.SearchDirectory) == 0 {
 		t.Fatal("saved search directory missing")
 	}
-	if len(disk.ExcludedDirs) == 0 || len(disk.IncludedExtensions) == 0 || disk.VenvDir != core.DefaultVenvDir {
+	if len(disk.ExcludedDirs) == 0 || len(disk.IncludedExtensions) == 0 || !slices.Equal(disk.VenvDir, core.DefaultVenvDirs()) {
 		t.Fatalf("saved config incomplete: %+v", disk)
 	}
 }
@@ -484,7 +485,7 @@ func TestSaveConfigDirect(t *testing.T) {
 		SearchDirectory:    core.SearchPaths{filepath.ToSlash(filepath.Join(dir, "scripts"))},
 		ExcludedDirs:       []string{"custom_skip"},
 		IncludedExtensions: []string{".py"},
-		VenvDir:            "custom_venv",
+		VenvDir:            core.VenvDirs{"custom_venv"},
 		PythonExecutable:   "C:/custom/python.exe",
 		AutoRefresh:        &autoRefreshVal,
 	}
@@ -502,7 +503,7 @@ func TestSaveConfigDirect(t *testing.T) {
 	if len(disk.IncludedExtensions) != 1 || disk.IncludedExtensions[0] != ".py" {
 		t.Fatalf("IncludedExtensions = %v, want %v", disk.IncludedExtensions, cfg.IncludedExtensions)
 	}
-	if disk.VenvDir != "custom_venv" {
+	if !slices.Equal(disk.VenvDir, core.VenvDirs{"custom_venv"}) {
 		t.Fatalf("VenvDir = %q, want %q", disk.VenvDir, "custom_venv")
 	}
 	if disk.PythonExecutable != "C:/custom/python.exe" {
@@ -536,8 +537,8 @@ func TestLoadConfigMalformedJSON(t *testing.T) {
 			if len(cfg.SearchDirectory) != 0 {
 				t.Fatalf("SearchDirectory = %v, want empty", cfg.SearchDirectory)
 			}
-			if cfg.VenvDir != core.DefaultVenvDir {
-				t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDir)
+			if !slices.Equal(cfg.VenvDir, core.DefaultVenvDirs()) {
+				t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDirs())
 			}
 			if len(cfg.ExcludedDirs) != len(core.DefaultExcludedDirs()) {
 				t.Fatalf("ExcludedDirs = %v, want defaults", cfg.ExcludedDirs)
@@ -575,11 +576,11 @@ func TestLoadConfigEmptyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig error = %v, want nil", err)
 	}
-	if cfg.VenvDir != core.DefaultVenvDir {
-		t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDir)
+	if !slices.Equal(cfg.VenvDir, core.DefaultVenvDirs()) {
+		t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDirs())
 	}
 	onDisk := mustParseConfig(t, configPath)
-	if onDisk.VenvDir != core.DefaultVenvDir || onDisk.AutoRefresh == nil {
+	if !slices.Equal(onDisk.VenvDir, core.DefaultVenvDirs()) || onDisk.AutoRefresh == nil {
 		t.Fatalf("empty config was not upgraded on disk: %+v", onDisk)
 	}
 }
@@ -594,7 +595,7 @@ func TestLoadConfigUTF8BOM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig error = %v, want nil", err)
 	}
-	if cfg.VenvDir != "venv" {
+	if !slices.Equal(cfg.VenvDir, core.VenvDirs{"venv"}) {
 		t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, "venv")
 	}
 }
@@ -615,7 +616,7 @@ func TestSaveConfigAtomicKeepsModeAndSymlink(t *testing.T) {
 	if err := core.SaveSearchDirectory(dir, dir); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustParseConfig(t, configPath); got.VenvDir != "venv" || len(got.SearchDirectory) != 1 {
+	if got := mustParseConfig(t, configPath); !slices.Equal(got.VenvDir, core.VenvDirs{"venv"}) || len(got.SearchDirectory) != 1 {
 		t.Fatalf("saved config = %+v, want venv_dir kept and search_directory set", got)
 	}
 	entries, err := os.ReadDir(dir)
@@ -679,7 +680,7 @@ func TestSaveConfigWritableFileInReadOnlyDir(t *testing.T) {
 	if err := core.SaveSearchDirectory(dir, dir); err != nil {
 		t.Fatalf("SaveSearchDirectory error = %v, want the in-place fallback to succeed", err)
 	}
-	if got := mustParseConfig(t, configPath); got.VenvDir != "venv" || len(got.SearchDirectory) != 1 {
+	if got := mustParseConfig(t, configPath); !slices.Equal(got.VenvDir, core.VenvDirs{"venv"}) || len(got.SearchDirectory) != 1 {
 		t.Fatalf("saved config = %+v, want venv_dir kept and search_directory set", got)
 	}
 }
@@ -687,9 +688,15 @@ func TestSaveConfigWritableFileInReadOnlyDir(t *testing.T) {
 // TestSaveConfigReportsWriteError checks that a failed write is returned to
 // the caller instead of being silently dropped.
 func TestSaveConfigReportsWriteError(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	if err := core.SaveSearchDirectory(missing, missing); err == nil {
-		t.Fatal("SaveSearchDirectory error = nil, want a write error for a missing directory")
+	// The config directory is created when missing, so make that impossible
+	// by putting it under a regular file.
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(file, "runny")
+	if err := core.SaveSearchDirectory(dir, t.TempDir()); err == nil {
+		t.Fatal("SaveSearchDirectory error = nil, want an error when the config directory cannot be created")
 	}
 }
 
@@ -961,4 +968,56 @@ func mustReadAll(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// TestVenvDirStringOrList checks venv_dir accepts a string or a list, that
+// the auto-upgrade writes a string back as a string, and that missing or
+// empty values get the default list.
+func TestVenvDirStringOrList(t *testing.T) {
+	cases := []struct {
+		name     string
+		file     string
+		want     core.VenvDirs
+		wantDisk string
+	}{
+		{"string kept as string", `{"venv_dir": "virtual"}`, core.VenvDirs{"virtual"}, `"virtual"`},
+		{"list kept as list", `{"venv_dir": ["a", "", "b"]}`, core.VenvDirs{"a", "b"}, `["a","b"]`},
+		{"missing gets default", `{}`, core.DefaultVenvDirs(), `[".venv","venv"]`},
+		{"empty string gets default", `{"venv_dir": ""}`, core.DefaultVenvDirs(), `[".venv","venv"]`},
+		{"empty list gets default", `{"venv_dir": []}`, core.DefaultVenvDirs(), `[".venv","venv"]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeConfigFile(t, dir, c.file)
+			cfg, err := core.LoadConfig(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.VenvDir, c.want) {
+				t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, c.want)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "runny_config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(data, &raw); err != nil {
+				t.Fatal(err)
+			}
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, raw["venv_dir"]); err != nil {
+				t.Fatal(err)
+			}
+			if compact.String() != c.wantDisk {
+				t.Fatalf("venv_dir on disk = %s, want %s", compact.String(), c.wantDisk)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	writeConfigFile(t, dir, `{"venv_dir": 5}`)
+	if _, err := core.LoadConfig(dir); err == nil {
+		t.Fatal("LoadConfig accepted a numeric venv_dir")
+	}
 }

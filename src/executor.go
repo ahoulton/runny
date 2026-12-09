@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,7 +17,7 @@ import (
 	"runny/src/input"
 )
 
-func runScript(ui *uiIO, script, appExeDir, promptText string, cfg core.Config) input.Action {
+func runScript(ui *uiIO, script string, args []string, appExeDir, promptText string, cfg core.Config) input.Action {
 	filename := filepath.Base(script)
 	ext := strings.ToLower(filepath.Ext(script))
 	isPyw := ext == ".pyw"
@@ -24,18 +25,18 @@ func runScript(ui *uiIO, script, appExeDir, promptText string, cfg core.Config) 
 	usePythonW := isPyw && runtime.GOOS == "windows"
 
 	pythonExe := core.FindPythonForScript(script, appExeDir, usePythonW, cfg)
+	cmd := exec.Command(pythonExe, slices.Concat([]string{script}, args)...)
+	cmd.Dir = filepath.Dir(script)
 
 	ui.setTitle("Runny (" + filename + ")")
 
 	if isPyw {
-		return runBackground(ui, pythonExe, script, filename, promptText)
+		return runBackground(ui, cmd, filename, promptText)
 	}
-	return runForeground(ui, pythonExe, script, filename, promptText)
+	return runForeground(ui, cmd, filename, promptText)
 }
 
-func runForeground(ui *uiIO, pythonExe, script, filename, promptText string) input.Action {
-	cmd := exec.Command(pythonExe, script)
-	cmd.Dir = filepath.Dir(script)
+func runForeground(ui *uiIO, cmd *exec.Cmd, filename, promptText string) input.Action {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -109,9 +110,7 @@ func stopBackground() {
 // runBackground starts a .pyw script as a managed background process.
 // The script stays a child of Runny: pressing Ctrl+C or R at the prompt kills
 // it, and it is killed when Runny exits.
-func runBackground(ui *uiIO, pythonExe, script, filename, promptText string) input.Action {
-	cmd := exec.Command(pythonExe, script)
-	cmd.Dir = filepath.Dir(script)
+func runBackground(ui *uiIO, cmd *exec.Cmd, filename, promptText string) input.Action {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.Stdin = nil

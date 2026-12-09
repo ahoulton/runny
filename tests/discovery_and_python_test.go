@@ -3,9 +3,12 @@
 package tests
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"runny/src/core"
@@ -96,7 +99,7 @@ func TestVenvWalksUpwardsFromScript(t *testing.T) {
 	}
 
 	cfg, _ := core.LoadConfig(dir)
-	cfg.VenvDir = "virtual"
+	cfg.VenvDir = core.VenvDirs{"virtual"}
 	script := filepath.Join(dir, "proj", "s.py")
 
 	if got := core.FindPythonForScript(script, dir, false, cfg); got != venvPython {
@@ -104,10 +107,7 @@ func TestVenvWalksUpwardsFromScript(t *testing.T) {
 	}
 
 	defaultCfg, _ := core.LoadConfig(dir)
-	wantFallback := "python.exe"
-	if runtime.GOOS != "windows" {
-		wantFallback = "python3"
-	}
+	wantFallback := systemPython(false)
 	if got := core.FindPythonForScript(script, dir, false, defaultCfg); got != wantFallback {
 		t.Fatalf("default venv_dir lookup = %q, want fallback %q", got, wantFallback)
 	}
@@ -145,13 +145,10 @@ func TestWalkStopsAtExeDir(t *testing.T) {
 	}
 
 	cfg, _ := core.LoadConfig(exeDir)
-	cfg.VenvDir = "virtual"
+	cfg.VenvDir = core.VenvDirs{"virtual"}
 	script := filepath.Join(scriptDir, "s.py")
 
-	want := "python.exe"
-	if runtime.GOOS != "windows" {
-		want = "python3"
-	}
+	want := systemPython(false)
 	if got := core.FindPythonForScript(script, exeDir, false, cfg); got != want {
 		t.Fatalf("walk did not stop at exeDir boundary: got %q, want fallback %q", got, want)
 	}
@@ -172,7 +169,7 @@ func TestPythonExecutableOverrideWins(t *testing.T) {
 	}
 
 	cfg, _ := core.LoadConfig(dir)
-	cfg.VenvDir = "virtual"
+	cfg.VenvDir = core.VenvDirs{"virtual"}
 	cfg.PythonExecutable = "C:/tools/python.exe"
 
 	if got := core.FindPythonForScript(filepath.Join(dir, "s.py"), dir, false, cfg); got != "C:/tools/python.exe" {
@@ -187,12 +184,8 @@ func TestFallbackToSystemPython(t *testing.T) {
 	cfg, _ := core.LoadConfig(dir)
 	script := filepath.Join(dir, "s.py")
 
-	wantDefault := "python.exe"
-	wantPyw := "pythonw.exe"
-	if runtime.GOOS != "windows" {
-		wantDefault = "python3"
-		wantPyw = "python3"
-	}
+	wantDefault := systemPython(false)
+	wantPyw := systemPython(true)
 
 	if got := core.FindPythonForScript(script, dir, false, cfg); got != wantDefault {
 		t.Fatalf("fallback (foreground) = %q, want %q", got, wantDefault)
@@ -220,11 +213,166 @@ func TestVenvPythonW(t *testing.T) {
 	}
 
 	cfg, _ := core.LoadConfig(dir)
-	cfg.VenvDir = "virtual"
+	cfg.VenvDir = core.VenvDirs{"virtual"}
 	script := filepath.Join(dir, "proj", "s.pyw")
 
 	if got := core.FindPythonForScript(script, dir, true, cfg); got != venvPython {
 		t.Fatalf("venv pythonw lookup = %q, want %q", got, venvPython)
+	}
+}
+
+// systemPython is the fallback FindPythonForScript should return on this
+// machine, which on Windows depends on what is installed.
+func systemPython(usePythonW bool) string {
+	return core.SystemPython(runtime.GOOS, usePythonW, core.DefaultSystemEnv())
+}
+
+// TestSystemPython checks the interpreter fallback order with a fake machine:
+// on Windows a real python.exe/pythonw.exe on PATH wins, a Store alias in
+// %LOCALAPPDATA%\Microsoft\WindowsApps does not, then the interpreter the py
+// launcher reports (its pythonw.exe sibling for windowed scripts), then the
+// bare name; python3 everywhere else.
+func TestSystemPython(t *testing.T) {
+	root := t.TempDir()
+	local := filepath.Join(root, "Local")
+	aliases := filepath.Join(local, "Microsoft", "WindowsApps")
+	conda := filepath.Join(root, "conda")
+	install := filepath.Join(root, "Python313")
+	windows := filepath.Join(root, "Windows")
+
+	type machine struct {
+		onPath    map[string]string // name -> path found on PATH
+		files     []string
+		probe     string
+		probeErr  error
+		noLocalAD bool
+	}
+	env := func(m machine) (core.SystemEnv, *int) {
+		probes := 0
+		files := map[string]bool{}
+		for _, f := range m.files {
+			files[f] = true
+		}
+		local := local
+		if m.noLocalAD {
+			local = ""
+		}
+		return core.SystemEnv{
+			LookPath: func(name string) (string, error) {
+				if p, ok := m.onPath[name]; ok {
+					return p, nil
+				}
+				return "", exec.ErrNotFound
+			},
+			LocalAppData: local,
+			ProbeLauncher: func(string) (string, error) {
+				probes++
+				return m.probe, m.probeErr
+			},
+			IsFile: func(p string) bool { return files[p] },
+		}, &probes
+	}
+
+	launcher := filepath.Join(windows, "py.exe")
+	realPy := filepath.Join(install, "python.exe")
+	realPyw := filepath.Join(install, "pythonw.exe")
+	withLauncher := machine{
+		onPath: map[string]string{"py": launcher},
+		files:  []string{realPy, realPyw},
+		probe:  realPy,
+	}
+
+	cases := []struct {
+		name       string
+		goos       string
+		usePythonW bool
+		m          machine
+		want       string
+		wantProbes int
+	}{
+		{"unix ignores everything", "linux", false, withLauncher, "python3", 0},
+		{"darwin windowed", "darwin", true, withLauncher, "python3", 0},
+		{"real python on PATH wins over py", "windows", false, machine{
+			onPath: map[string]string{"python.exe": filepath.Join(conda, "python.exe"), "py": launcher},
+			probe:  realPy, files: []string{realPy},
+		}, filepath.Join(conda, "python.exe"), 0},
+		{"real pythonw on PATH wins", "windows", true, machine{
+			onPath: map[string]string{"pythonw.exe": filepath.Join(conda, "pythonw.exe"), "py": launcher},
+		}, filepath.Join(conda, "pythonw.exe"), 0},
+		{"store alias skipped for py", "windows", false, machine{
+			onPath: map[string]string{"python.exe": filepath.Join(aliases, "python.exe"), "py": launcher},
+			probe:  realPy, files: []string{realPy},
+		}, realPy, 1},
+		{"store alias subfolder, any case", "windows", false, machine{
+			onPath: map[string]string{"python.exe": strings.ToUpper(filepath.Join(aliases, "PythonSoftwareFoundation.Python.3.13_x", "python.exe")), "py": launcher},
+			probe:  realPy, files: []string{realPy},
+		}, realPy, 1},
+		{"no LOCALAPPDATA means no alias check", "windows", false, machine{
+			onPath:    map[string]string{"python.exe": filepath.Join(aliases, "python.exe"), "py": launcher},
+			noLocalAD: true,
+		}, filepath.Join(aliases, "python.exe"), 0},
+		{"py launcher resolved", "windows", false, withLauncher, realPy, 1},
+		{"py launcher windowed uses pythonw sibling", "windows", true, withLauncher, realPyw, 1},
+		{"py launcher windowed without pythonw sibling", "windows", true, machine{
+			onPath: map[string]string{"py": launcher}, files: []string{realPy}, probe: realPy,
+		}, realPy, 1},
+		{"probe fails", "windows", false, machine{
+			onPath: map[string]string{"py": launcher}, probeErr: errors.New("no runtime"),
+		}, "python.exe", 1},
+		{"probe returns relative path", "windows", false, machine{
+			onPath: map[string]string{"py": launcher}, probe: "python.exe", files: []string{"python.exe"},
+		}, "python.exe", 1},
+		{"probe returns missing file", "windows", true, machine{
+			onPath: map[string]string{"py": launcher}, probe: realPy,
+		}, "pythonw.exe", 1},
+		{"nothing installed", "windows", false, machine{}, "python.exe", 0},
+		{"nothing installed windowed", "windows", true, machine{}, "pythonw.exe", 0},
+	}
+	for _, c := range cases {
+		e, probes := env(c.m)
+		if got := core.SystemPython(c.goos, c.usePythonW, e); got != c.want {
+			t.Errorf("%s: SystemPython = %q, want %q", c.name, got, c.want)
+		}
+		if *probes != c.wantProbes {
+			t.Errorf("%s: launcher probed %d times, want %d", c.name, *probes, c.wantProbes)
+		}
+	}
+}
+
+// TestVenvDirListTriedInOrder checks that every venv_dir entry is tried at
+// each level, in order, before moving up a directory.
+func TestVenvDirListTriedInOrder(t *testing.T) {
+	dir := t.TempDir()
+	rel := filepath.Join("bin", "python3")
+	if runtime.GOOS == "windows" {
+		rel = filepath.Join("Scripts", "python.exe")
+	}
+	proj := filepath.Join(dir, "proj")
+	for _, p := range []string{
+		filepath.Join(dir, ".venv", rel),  // higher up: must lose to proj/venv
+		filepath.Join(proj, "venv", rel),  // second entry, nearest level
+		filepath.Join(dir, "second", rel), // only reachable via the parent level
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, _ := core.LoadConfig(dir)
+	script := filepath.Join(proj, "s.py")
+
+	if got, want := core.FindPythonForScript(script, dir, false, cfg), filepath.Join(proj, "venv", rel); got != want {
+		t.Fatalf("default list: got %q, want %q", got, want)
+	}
+	cfg.VenvDir = core.VenvDirs{"missing", ".venv", "venv"}
+	if got, want := core.FindPythonForScript(script, dir, false, cfg), filepath.Join(proj, "venv", rel); got != want {
+		t.Fatalf("custom list: got %q, want %q", got, want)
+	}
+	cfg.VenvDir = core.VenvDirs{"second"}
+	if got, want := core.FindPythonForScript(script, dir, false, cfg), filepath.Join(dir, "second", rel); got != want {
+		t.Fatalf("walk up: got %q, want %q", got, want)
 	}
 }
 

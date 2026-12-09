@@ -28,7 +28,9 @@ func Register() error {
 		return err
 	}
 	exeName := filepath.Base(exePath)
-	openCmd := fmt.Sprintf(`"%s" "%%1"`, exePath)
+	// %* passes any extra arguments (e.g. "script.py a b" typed in a shell
+	// that runs .py files through the association) on to the script.
+	openCmd := fmt.Sprintf(`"%s" "%%1" %%*`, exePath)
 
 	// 1. HKCU\Software\Classes\Applications\<exeName>\shell\open\command
 	appCmdKey, _, err := registry.CreateKey(
