@@ -82,6 +82,10 @@ func DefaultExcludedDirs() []string {
 		"site-packages",
 		"__pycache__",
 		".git",
+		"node_modules",
+		".tox",
+		".mypy_cache",
+		".pytest_cache",
 	}
 }
 
@@ -210,12 +214,36 @@ func readConfig(dir string) (cfg Config, needsUpgrade bool, err error) {
 	return cfg, needsUpgrade, nil
 }
 
+// ConfigDir returns the directory that holds runny_config.json. A config file
+// that already exists next to the executable keeps being used, so portable
+// installs and every config written before 1.2.0 carry on working untouched.
+// Otherwise the per-user config directory (os.UserConfigDir()/runny) is used,
+// which stays writable when the executable lives somewhere read-only. If that
+// cannot be determined, the executable's directory is used as before.
+func ConfigDir(exeDir string) string {
+	// Anything other than "does not exist" (including a permission error)
+	// keeps the old location, so its error is reported instead of silently
+	// switching to a different config.
+	if _, err := os.Stat(filepath.Join(exeDir, configFileName)); !errors.Is(err, fs.ErrNotExist) {
+		return exeDir
+	}
+	userDir, err := os.UserConfigDir()
+	if err != nil || !filepath.IsAbs(userDir) {
+		return exeDir
+	}
+	return filepath.Join(userDir, "runny")
+}
+
 // SaveConfig writes the configuration to the config file, preserving any
 // user options (search_directory, excluded_dirs, ...) rather than erasing
-// them with a fresh struct.
+// them with a fresh struct. dir is created if it does not exist yet.
 func SaveConfig(dir string, cfg Config) error {
 	data, err := json.MarshalIndent(cfg, "", "    ")
 	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 
@@ -321,8 +349,11 @@ func PickDirectory(in io.Reader, out io.Writer) string {
 	if err == nil && dir != "" {
 		return dir
 	}
+	if errors.Is(err, zenity.ErrCanceled) {
+		return ""
+	}
 
-	// Fall back to text prompt on all platforms if dialogue is unavailable/cancelled
+	// Fall back to a text prompt on all platforms if the dialogue is unavailable
 	fmt.Fprint(out, "Enter directory path to search for scripts (blank to cancel): ")
 	line, _ := ReadLine(in)
 	line = strings.TrimSpace(line)

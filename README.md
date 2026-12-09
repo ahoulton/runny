@@ -33,11 +33,17 @@ Run the binary with no arguments to start the launcher.
 | Key | Action |
 |---|---|
 | `↑` / `↓` | Move selection |
+| `PgUp` / `PgDn` | Move selection a page at a time |
+| `Home` / `End` | Jump to the first / last script |
 | `Enter` | Run the selected script |
+| `Tab` | Type arguments for the selected script, then `Enter` to run it with them (`Esc` goes back) |
 | `F5` | Refresh — re-scan for scripts created or deleted while the menu is open (only available when auto_refresh is disabled) |
-| type | Filter by filename |
+| type | Filter by the path shown in the list, so folder names match too (`/` and `\` are interchangeable on Windows) |
 | `Backspace` | Delete a filter character |
-| `Esc` / `Ctrl+C` | Exit |
+| `Esc` | Clear the search, or exit if there is none |
+| `Ctrl+C` | Exit |
+
+Arguments typed after `Tab` are split on spaces; wrap an argument in single or double quotes to keep spaces in it (`--title "My report"`). Backslashes are kept as typed, so Windows paths need no escaping. An unclosed quote is reported and nothing runs, so wrap arguments containing an apostrophe in double quotes (`"don't"`). `R` at the post-run prompt restarts the script with the same arguments.
 
 After a script finishes you get a prompt: `Enter` returns to the launcher, `R` restarts the script, `Esc` exits.
 
@@ -45,29 +51,36 @@ After a script finishes you get a prompt: `Enter` returns to the launcher, `R` r
 
 Scripts run with their own folder as the working directory.
 
-If no scripts are found, Runny asks you to pick a directory (native dialogue, or a text prompt when no GUI is available). The choice is saved.
+If no scripts are found, Runny asks you to pick a directory (native dialogue, or a text prompt when no GUI is available). Cancelling the dialogue exits. The choice is saved.
 
 ### Command line
 
 ```sh
 runny                       # interactive launcher
 runny path/to/script.py     # run one script directly, then offer to run it again (exits with an error if the file does not exist)
+runny script.py a b         # anything after the script path is passed to the script
 runny --register            # associate .py/.pyw with Runny (Windows only)
 runny --unregister          # remove those associations (Windows only)
 runny --version             # print the version (also -v)
 runny --help                # show usage (also -h)
 ```
 
+`--register` sets the association to pass extra arguments on as well. If you registered with Runny 1.1 or older, run `runny --register` again to pick that up.
+
 ## Configuration
 
-`runny_config.json` is read from **next to the executable** and created the first time you pick a search directory. Every field is optional.
+`runny_config.json` is created the first time you pick a search directory. Every field is optional. Where it lives:
+
+- If a `runny_config.json` already exists **next to the executable**, that one is used (portable mode, and every config made before Runny 1.2.0 keeps working where it is). To make an install portable, create the file there.
+- Otherwise it lives in your user config directory: `%AppData%\runny\` on Windows, `~/.config/runny/` on Linux (or `$XDG_CONFIG_HOME/runny/`), and `~/Library/Application Support/runny/` on macOS.
+- If no user config directory can be found, the executable's directory is used.
 
 ```json
 {
     "search_directory": "C:/Users/me/scripts",
-    "excluded_dirs": [".venv", "venv", "env", ".env", "Lib", "lib", "site-packages", "__pycache__", ".git"],
+    "excluded_dirs": [".venv", "venv", "env", ".env", "Lib", "lib", "site-packages", "__pycache__", ".git", "node_modules", ".tox", ".mypy_cache", ".pytest_cache"],
     "included_extensions": [".py", ".pyw"],
-    "venv_dir": ".venv",
+    "venv_dir": [".venv", "venv"],
     "python_executable": "",
     "auto_refresh": true
 }
@@ -78,13 +91,15 @@ runny --help                # show usage (also -h)
 | `search_directory` | Root directory scanned for scripts (can be a string or a list of directories). |
 | `excluded_dirs` | Directories skipped during discovery: bare names match at any depth, paths such as `redirect/core` match relative to `search_directory`; absolute and drive-qualified paths are ignored. Replaces the built-in list entirely; matching is case-insensitive. |
 | `included_extensions` | Extensions discovered (`.py`/`.pyw` by default). |
-| `venv_dir` | Virtual environment directory name searched for when resolving Python. |
-| `python_executable` | When set, used verbatim for every script and disables venv/system detection. |
+| `venv_dir` | Virtual environment directory name searched for when resolving Python, or a list of names tried in order (default `[".venv", "venv"]`). |
+| `python_executable` | When set, used verbatim for every script and disables venv/system detection. If it points at a `.bat`/`.cmd` shim (e.g. pyenv-win), script arguments go through `cmd.exe`, so characters such as `&`, `|` and `^` in them are interpreted. |
 | `auto_refresh` | Automatically refresh the script list in the background (default true). When true, manual F5 refresh is removed; when false, background auto-refresh is disabled and F5 manual refresh is used. |
+
+The default `excluded_dirs` only applies when the key is absent. Configs created by earlier versions already contain an explicit list, so they keep it; add `node_modules`, `.tox`, `.mypy_cache` or `.pytest_cache` yourself if you want them skipped.
 
 If the file is not valid JSON (for example a trailing comma), Runny prints a warning, runs with the default settings, and never overwrites the file, so fix it by hand to get your settings back.
 
-Interpreter resolution walks upward from the script's directory (up to the executable's directory) looking for `<venv_dir>`, then falls back to `python3` (Linux/macOS) or `python.exe` (Windows).
+Interpreter resolution walks upward from the script's directory (up to the executable's directory) looking for each `venv_dir` entry in turn, then falls back to `python3` (Linux/macOS). On Windows the fallback is, in order: `python.exe` (`pythonw.exe` for `.pyw`) on `PATH`, unless it is the Microsoft Store alias in `%LOCALAPPDATA%\Microsoft\WindowsApps`; the Python 3 interpreter the `py` launcher reports (run directly, using its `pythonw.exe` for `.pyw`); then plain `python.exe`/`pythonw.exe`.
 
 ## Build from source
 

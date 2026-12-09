@@ -4,8 +4,10 @@ package tests
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"runny/src/core"
@@ -99,16 +101,13 @@ func TestVenvWalksUpwardsFromScript(t *testing.T) {
 	cfg.VenvDir = "virtual"
 	script := filepath.Join(dir, "proj", "s.py")
 
-	if got := core.FindPythonForScript(script, dir, false, cfg); got != venvPython {
+	if got := core.FindPythonForScript(script, dir, false, cfg); !slices.Equal(got, []string{venvPython}) {
 		t.Fatalf("venv lookup = %q, want %q", got, venvPython)
 	}
 
 	defaultCfg, _ := core.LoadConfig(dir)
-	wantFallback := "python.exe"
-	if runtime.GOOS != "windows" {
-		wantFallback = "python3"
-	}
-	if got := core.FindPythonForScript(script, dir, false, defaultCfg); got != wantFallback {
+	wantFallback := systemPython(false)
+	if got := core.FindPythonForScript(script, dir, false, defaultCfg); !slices.Equal(got, wantFallback) {
 		t.Fatalf("default venv_dir lookup = %q, want fallback %q", got, wantFallback)
 	}
 }
@@ -148,11 +147,8 @@ func TestWalkStopsAtExeDir(t *testing.T) {
 	cfg.VenvDir = "virtual"
 	script := filepath.Join(scriptDir, "s.py")
 
-	want := "python.exe"
-	if runtime.GOOS != "windows" {
-		want = "python3"
-	}
-	if got := core.FindPythonForScript(script, exeDir, false, cfg); got != want {
+	want := systemPython(false)
+	if got := core.FindPythonForScript(script, exeDir, false, cfg); !slices.Equal(got, want) {
 		t.Fatalf("walk did not stop at exeDir boundary: got %q, want fallback %q", got, want)
 	}
 }
@@ -175,7 +171,7 @@ func TestPythonExecutableOverrideWins(t *testing.T) {
 	cfg.VenvDir = "virtual"
 	cfg.PythonExecutable = "C:/tools/python.exe"
 
-	if got := core.FindPythonForScript(filepath.Join(dir, "s.py"), dir, false, cfg); got != "C:/tools/python.exe" {
+	if got := core.FindPythonForScript(filepath.Join(dir, "s.py"), dir, false, cfg); !slices.Equal(got, []string{"C:/tools/python.exe"}) {
 		t.Fatalf("python_executable override not honoured: %q", got)
 	}
 }
@@ -187,17 +183,13 @@ func TestFallbackToSystemPython(t *testing.T) {
 	cfg, _ := core.LoadConfig(dir)
 	script := filepath.Join(dir, "s.py")
 
-	wantDefault := "python.exe"
-	wantPyw := "pythonw.exe"
-	if runtime.GOOS != "windows" {
-		wantDefault = "python3"
-		wantPyw = "python3"
-	}
+	wantDefault := systemPython(false)
+	wantPyw := systemPython(true)
 
-	if got := core.FindPythonForScript(script, dir, false, cfg); got != wantDefault {
+	if got := core.FindPythonForScript(script, dir, false, cfg); !slices.Equal(got, wantDefault) {
 		t.Fatalf("fallback (foreground) = %q, want %q", got, wantDefault)
 	}
-	if got := core.FindPythonForScript(script, dir, true, cfg); got != wantPyw {
+	if got := core.FindPythonForScript(script, dir, true, cfg); !slices.Equal(got, wantPyw) {
 		t.Fatalf("fallback (usePythonW) = %q, want %q", got, wantPyw)
 	}
 }
@@ -223,8 +215,43 @@ func TestVenvPythonW(t *testing.T) {
 	cfg.VenvDir = "virtual"
 	script := filepath.Join(dir, "proj", "s.pyw")
 
-	if got := core.FindPythonForScript(script, dir, true, cfg); got != venvPython {
+	if got := core.FindPythonForScript(script, dir, true, cfg); !slices.Equal(got, []string{venvPython}) {
 		t.Fatalf("venv pythonw lookup = %q, want %q", got, venvPython)
+	}
+}
+
+// systemPython is the fallback FindPythonForScript should return on this
+// machine, which depends on whether the py launcher is installed on Windows.
+func systemPython(usePythonW bool) []string {
+	return core.SystemPythonCommand(runtime.GOOS, usePythonW, exec.LookPath)
+}
+
+// TestSystemPythonCommand checks the interpreter fallback on each platform:
+// the py/pyw launcher with -3 on Windows when it is on PATH, python.exe or
+// pythonw.exe when it is not, and python3 everywhere else.
+func TestSystemPythonCommand(t *testing.T) {
+	found := func(name string) (string, error) { return `C:\Windows\` + name + ".exe", nil }
+	missing := func(string) (string, error) { return "", exec.ErrNotFound }
+	inCurrentDir := func(name string) (string, error) { return name + ".exe", exec.ErrDot }
+
+	cases := []struct {
+		goos       string
+		usePythonW bool
+		lookPath   func(string) (string, error)
+		want       []string
+	}{
+		{"windows", false, found, []string{`C:\Windows\py.exe`, "-3"}},
+		{"windows", true, found, []string{`C:\Windows\pyw.exe`, "-3"}},
+		{"windows", false, missing, []string{"python.exe"}},
+		{"windows", true, missing, []string{"pythonw.exe"}},
+		{"windows", false, inCurrentDir, []string{"python.exe"}},
+		{"linux", false, found, []string{"python3"}},
+		{"darwin", true, found, []string{"python3"}},
+	}
+	for _, c := range cases {
+		if got := core.SystemPythonCommand(c.goos, c.usePythonW, c.lookPath); !slices.Equal(got, c.want) {
+			t.Errorf("SystemPythonCommand(%s, %v) = %q, want %q", c.goos, c.usePythonW, got, c.want)
+		}
 	}
 }
 

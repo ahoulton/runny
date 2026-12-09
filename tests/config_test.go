@@ -687,9 +687,15 @@ func TestSaveConfigWritableFileInReadOnlyDir(t *testing.T) {
 // TestSaveConfigReportsWriteError checks that a failed write is returned to
 // the caller instead of being silently dropped.
 func TestSaveConfigReportsWriteError(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	if err := core.SaveSearchDirectory(missing, missing); err == nil {
-		t.Fatal("SaveSearchDirectory error = nil, want a write error for a missing directory")
+	// The config directory is created when missing, so make that impossible
+	// by putting it under a regular file.
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(file, "runny")
+	if err := core.SaveSearchDirectory(dir, t.TempDir()); err == nil {
+		t.Fatal("SaveSearchDirectory error = nil, want an error when the config directory cannot be created")
 	}
 }
 

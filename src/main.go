@@ -15,12 +15,17 @@ import (
 
 var exeDir string
 
+// configDir holds runny_config.json (see core.ConfigDir).
+var configDir string
+
 const defaultPrompt = "Press Enter to return to the launcher, R to restart, or Esc to exit..."
 const directRunPrompt = "Press Enter to run again, R to restart, or Esc to exit..."
 
 const usageText = `Usage:
   runny                    interactive launcher
-  runny path/to/script.py  run one script directly, then offer to run it again
+  runny path/to/script.py [args...]
+                           run one script directly (passing any arguments
+                           on to it), then offer to run it again
   runny --register         associate .py/.pyw with Runny (Windows only)
   runny --unregister       remove those associations (Windows only)
   runny --version, -v      print the version and exit
@@ -60,6 +65,7 @@ func run() int {
 		return 1
 	}
 	exeDir = filepath.Dir(exe)
+	configDir = core.ConfigDir(exeDir)
 
 	ui := openUI()
 
@@ -94,9 +100,11 @@ func run() int {
 			return 1
 		}
 
+		// Everything after the script path is passed through to it.
+		args := os.Args[2:]
 		cfg := loadConfig()
 		for {
-			action := runScript(ui, script, exeDir, directRunPrompt, cfg)
+			action := runScript(ui, script, args, exeDir, directRunPrompt, cfg)
 			if action == input.ActionEnter || action == input.ActionRestart {
 				continue
 			}
@@ -111,7 +119,7 @@ func run() int {
 // loadConfig loads the config, warning once if the file is unreadable or
 // malformed (defaults are used and the file is left untouched).
 func loadConfig() core.Config {
-	cfg, err := core.LoadConfig(exeDir)
+	cfg, err := core.LoadConfig(configDir)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Using default settings: %v\n", err)
 	}
@@ -138,21 +146,21 @@ func mainLoop(ui *uiIO) {
 				return
 			}
 
-			if err := core.SaveSearchDirectory(exeDir, newDir); err != nil {
+			if err := core.SaveSearchDirectory(configDir, newDir); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "Failed to save search directory: %v\n", err)
 			}
 			searchRoots = core.SearchPaths{newDir}
 			continue
 		}
 
-		selected, ok := chooseScript(ui, scripts, searchRoots, cfg)
+		selected, args, ok := chooseScript(ui, scripts, searchRoots, cfg)
 		if !ok {
 			fmt.Fprintln(ui.out, "Exiting launcher.")
 			return
 		}
 
 		for {
-			action := runScript(ui, selected, exeDir, defaultPrompt, cfg)
+			action := runScript(ui, selected, args, exeDir, defaultPrompt, cfg)
 			if action == input.ActionRestart {
 				continue
 			}

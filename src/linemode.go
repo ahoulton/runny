@@ -69,15 +69,16 @@ func (l *lineReader) prompt(cancel <-chan struct{}) input.Action {
 // chooseScriptLine is the menu used when no terminal is available: a numbered
 // list read line by line from stdin.
 func chooseScriptLine(ui *uiIO, scripts, searchRoots []string) (string, bool) {
+	labels := scriptLabels(scripts, searchRoots)
 	var query string
 	for {
-		filtered := filterScripts(scripts, query)
+		filtered := filterScripts(scripts, labels, query)
 		fmt.Fprintln(ui.out, "Choose a Python script to run:")
 		if len(filtered) == 0 {
 			fmt.Fprintln(ui.out, "  (No matching scripts found)")
 		}
 		for i, s := range filtered {
-			fmt.Fprintf(ui.out, "  %d) %s\n", i+1, core.GetRelPath(s, searchRoots))
+			fmt.Fprintf(ui.out, "  %d) %s\n", i+1, labels[s])
 		}
 		if query != "" {
 			fmt.Fprintln(ui.out, "Search: "+query)
