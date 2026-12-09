@@ -95,7 +95,7 @@ runny --help                # show usage (also -h)
 | `python_executable` | When set, used verbatim for every script and disables venv/system detection. If it points at a `.bat`/`.cmd` shim (e.g. pyenv-win), script arguments go through `cmd.exe`, so characters such as `&`, `|` and `^` in them are interpreted. |
 | `auto_refresh` | Automatically refresh the script list in the background (default true). When true, manual F5 refresh is removed; when false, background auto-refresh is disabled and F5 manual refresh is used. |
 
-The default `excluded_dirs` only applies when the key is absent. Configs created by earlier versions already contain an explicit list, so they keep it; add `node_modules`, `.tox`, `.mypy_cache` or `.pytest_cache` yourself if you want them skipped.
+The defaults for `excluded_dirs` and `venv_dir` only apply when the key is absent. Configs created by earlier versions already contain explicit values (`"venv_dir": ".venv"` and the old exclusion list), so they keep them; change `venv_dir` to `[".venv", "venv"]` or add `node_modules`, `.tox`, `.mypy_cache` or `.pytest_cache` yourself if you want the new behaviour.
 
 If the file is not valid JSON (for example a trailing comma), Runny prints a warning, runs with the default settings, and never overwrites the file, so fix it by hand to get your settings back.
 

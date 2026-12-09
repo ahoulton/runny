@@ -132,11 +132,16 @@ func isStoreAlias(path, localAppData string) bool {
 
 // probeLauncher runs the py launcher once to find the Python 3 interpreter it
 // would use. Stdin is closed and the call is bounded so a launcher that wants
-// to prompt (e.g. to install a runtime) cannot hang Runny.
+// to prompt (e.g. to install a runtime) cannot hang Runny: the timeout kills
+// py.exe, and WaitDelay then closes the pipes even if the Python it started
+// still holds them. The path is written as UTF-8 bytes because a pipe on
+// Windows otherwise gets the ANSI code page, mangling non-ASCII user folders.
 func probeLauncher(launcher string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, launcher, "-3", "-c", "import sys; sys.stdout.write(sys.executable or '')").Output()
+	cmd := exec.CommandContext(ctx, launcher, "-3", "-c", "import sys; sys.stdout.buffer.write((sys.executable or '').encode('utf-8'))")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
