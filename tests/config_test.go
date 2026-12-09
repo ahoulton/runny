@@ -661,6 +661,29 @@ func TestSaveConfigAtomicKeepsModeAndSymlink(t *testing.T) {
 	}
 }
 
+// TestSaveConfigWritableFileInReadOnlyDir checks that a writable config in a
+// directory where temporary files cannot be created is still saved (in place),
+// as it was before saves became atomic. Needs a non-root Unix user, since root
+// ignores directory permissions.
+func TestSaveConfigWritableFileInReadOnlyDir(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a non-root Unix user to make a directory read-only")
+	}
+	dir := t.TempDir()
+	configPath := writeConfigFile(t, dir, `{"venv_dir": "venv"}`)
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+
+	if err := core.SaveSearchDirectory(dir, dir); err != nil {
+		t.Fatalf("SaveSearchDirectory error = %v, want the in-place fallback to succeed", err)
+	}
+	if got := mustParseConfig(t, configPath); got.VenvDir != "venv" || len(got.SearchDirectory) != 1 {
+		t.Fatalf("saved config = %+v, want venv_dir kept and search_directory set", got)
+	}
+}
+
 // TestSaveConfigReportsWriteError checks that a failed write is returned to
 // the caller instead of being silently dropped.
 func TestSaveConfigReportsWriteError(t *testing.T) {

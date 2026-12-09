@@ -228,8 +228,11 @@ func SaveConfig(dir string, cfg Config) error {
 // lose the user's settings). A symlinked config is followed so the link
 // survives, and an existing file keeps its permissions. A read-only existing
 // file is refused, as a plain write would be, rather than silently replaced.
+// The one case that still writes in place is an existing writable file in a
+// directory where no temporary file can be created.
 func writeFileAtomic(path string, data []byte) error {
 	mode := fs.FileMode(0644)
+	exists := false
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&fs.ModeSymlink != 0 {
 			if path, err = filepath.EvalSymlinks(path); err != nil {
@@ -246,11 +249,18 @@ func writeFileAtomic(path string, data []byte) error {
 		if mode&0200 == 0 {
 			return &fs.PathError{Op: "write", Path: path, Err: fs.ErrPermission}
 		}
+		exists = true
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
+	if errors.Is(err, fs.ErrPermission) && exists {
+		// A writable config in a read-only directory (e.g. pre-created by an
+		// admin beside a system-wide install) cannot be replaced by rename, so
+		// fall back to writing it in place, as Runny always did.
+		return os.WriteFile(path, data, mode)
+	}
 	if err != nil {
 		return err
 	}
