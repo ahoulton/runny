@@ -47,7 +47,7 @@ func mustParseConfig(t *testing.T, path string) core.Config {
 func TestDefaultsAppliedWhenConfigMissing(t *testing.T) {
 	dir := t.TempDir()
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 
 	if len(cfg.SearchDirectory) != 0 {
 		t.Fatalf("SearchDirectory = %v, want empty", cfg.SearchDirectory)
@@ -85,7 +85,7 @@ func TestOldConfigAutoUpgradesOnDisk(t *testing.T) {
 	configPath := writeConfigFile(t, dir,
 		`{"search_directory": "`+filepath.ToSlash(scriptDir)+`"}`)
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 
 	if cfg.VenvDir != core.DefaultVenvDir || len(cfg.IncludedExtensions) == 0 || len(cfg.ExcludedDirs) == 0 || cfg.AutoRefresh == nil || !*cfg.AutoRefresh {
 		t.Fatalf("defaults not applied in memory: %+v", cfg)
@@ -109,7 +109,7 @@ func TestOldConfigAutoUpgradesOnDisk(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 
 	before := mustReadAll(t, configPath)
-	_ = core.LoadConfig(dir)
+	_, _ = core.LoadConfig(dir)
 	if after := mustReadAll(t, configPath); before != after {
 		t.Fatalf("config rewritten despite all options present:\n%s\n===\n%s", before, after)
 	}
@@ -132,7 +132,7 @@ func TestUpgradePreservesMissingSearchDir(t *testing.T) {
 	configPath := writeConfigFile(t, dir,
 		`{"search_directory": "`+filepath.ToSlash(goneDir)+`"}`)
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 
 	if len(cfg.SearchDirectory) != 0 {
 		t.Fatalf("SearchDirectory = %v, want empty for a missing directory", cfg.SearchDirectory)
@@ -171,7 +171,7 @@ func TestExclusionListFullReplacement(t *testing.T) {
 		}
 	}
 
-	cfg := core.LoadConfig(dir) // defaults
+	cfg, _ := core.LoadConfig(dir) // defaults
 	cfg.ExcludedDirs = []string{"node_modules", ".git"}
 	cfg.SearchDirectory = core.SearchPaths{scriptDir}
 
@@ -210,7 +210,7 @@ func TestExcludedDirsCaseInsensitive(t *testing.T) {
 		}
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.SearchDirectory = core.SearchPaths{scriptDir}
 	cfg.ExcludedDirs = []string{"BUILD", "Logs"}
 
@@ -253,7 +253,7 @@ func TestExcludedDirsRelativePath(t *testing.T) {
 	writeConfigFile(t, dir,
 		`{"search_directory": "`+filepath.ToSlash(scriptDir)+`",`+
 			`"excluded_dirs": ["redirect/core", "node_modules"]}`)
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 
 	have := map[string]bool{}
 	for _, s := range core.FindScripts(scriptDir, cfg) {
@@ -304,7 +304,7 @@ func TestExcludedDirsRelativePathNormalised(t *testing.T) {
 		}
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.SearchDirectory = core.SearchPaths{scriptDir}
 	cfg.ExcludedDirs = []string{`.\Redirect\CORE\`}
 
@@ -332,7 +332,7 @@ func TestExcludedDirsRelativePathNormalised(t *testing.T) {
 // config path (defaults, normalisation) is exercised, not just FindScripts.
 func discoversScript(t *testing.T, configDir, scriptDir, script string, excluded []string) bool {
 	t.Helper()
-	cfg := core.LoadConfig(configDir)
+	cfg, _ := core.LoadConfig(configDir)
 	cfg.SearchDirectory = core.SearchPaths{scriptDir}
 	cfg.ExcludedDirs = excluded
 	for _, s := range core.FindScripts(scriptDir, cfg) {
@@ -434,8 +434,10 @@ func TestSavePreservesOptionsAndUpdatesSearchDir(t *testing.T) {
 			`"venv_dir": "virtual",`+
 			`"python_executable": "custom.exe"}`)
 
-	_ = core.LoadConfig(dir) // triggers the write-back of identical values
-	core.SaveSearchDirectory(dir, otherDir)
+	_, _ = core.LoadConfig(dir) // triggers the write-back of identical values
+	if err := core.SaveSearchDirectory(dir, otherDir); err != nil {
+		t.Fatal(err)
+	}
 
 	disk := mustParseConfig(t, configPath)
 	if len(disk.SearchDirectory) != 1 || disk.SearchDirectory[0] != filepath.ToSlash(otherDir) {
@@ -460,7 +462,9 @@ func TestSavePreservesOptionsAndUpdatesSearchDir(t *testing.T) {
 func TestSaveCreatesConfigWithFullOptions(t *testing.T) {
 	dir := t.TempDir()
 
-	core.SaveSearchDirectory(dir, filepath.Join(dir, "scripts"))
+	if err := core.SaveSearchDirectory(dir, filepath.Join(dir, "scripts")); err != nil {
+		t.Fatal(err)
+	}
 
 	disk := mustParseConfig(t, filepath.Join(dir, "runny_config.json"))
 	if len(disk.SearchDirectory) == 0 {
@@ -484,7 +488,9 @@ func TestSaveConfigDirect(t *testing.T) {
 		PythonExecutable:   "C:/custom/python.exe",
 		AutoRefresh:        &autoRefreshVal,
 	}
-	core.SaveConfig(dir, cfg)
+	if err := core.SaveConfig(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
 
 	disk := mustParseConfig(t, filepath.Join(dir, "runny_config.json"))
 	if !slices.Equal(disk.SearchDirectory, cfg.SearchDirectory) {
@@ -507,25 +513,183 @@ func TestSaveConfigDirect(t *testing.T) {
 	}
 }
 
-// TestLoadConfigMalformedJSON checks that if runny_config.json contains invalid
-// JSON, LoadConfig does not panic and returns in-memory defaults.
+// TestLoadConfigMalformedJSON checks that if runny_config.json cannot be
+// parsed, LoadConfig reports an error, returns in-memory defaults, and leaves
+// the file byte-for-byte unchanged (a typo must never wipe the user's settings).
 func TestLoadConfigMalformedJSON(t *testing.T) {
+	cases := map[string]string{
+		"invalid":        "{invalid-json-content",
+		"trailing comma": `{"search_directory":"/home/me/scripts","venv_dir":"venv",}`,
+		"wrong type":     `{"search_directory": 5, "venv_dir": "venv"}`,
+		"not an object":  `["/home/me/scripts"]`,
+		"null":           `null`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath := writeConfigFile(t, dir, content)
+
+			cfg, err := core.LoadConfig(dir)
+			if err == nil {
+				t.Fatal("LoadConfig error = nil, want a parse error")
+			}
+			if len(cfg.SearchDirectory) != 0 {
+				t.Fatalf("SearchDirectory = %v, want empty", cfg.SearchDirectory)
+			}
+			if cfg.VenvDir != core.DefaultVenvDir {
+				t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDir)
+			}
+			if len(cfg.ExcludedDirs) != len(core.DefaultExcludedDirs()) {
+				t.Fatalf("ExcludedDirs = %v, want defaults", cfg.ExcludedDirs)
+			}
+			if len(cfg.IncludedExtensions) != len(core.DefaultIncludedExtensions()) {
+				t.Fatalf("IncludedExtensions = %v, want defaults", cfg.IncludedExtensions)
+			}
+			if cfg.AutoRefresh == nil || *cfg.AutoRefresh != core.DefaultAutoRefresh {
+				t.Fatalf("AutoRefresh = %v, want default", cfg.AutoRefresh)
+			}
+
+			if err := core.SaveSearchDirectory(dir, dir); err == nil {
+				t.Fatal("SaveSearchDirectory error = nil, want it to refuse to overwrite a malformed config")
+			}
+
+			data, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != content {
+				t.Fatalf("config file was modified:\n got: %s\nwant: %s", data, content)
+			}
+		})
+	}
+}
+
+// TestLoadConfigEmptyFile checks that an empty (or whitespace-only) config file
+// holds nothing to lose, so it loads as defaults without error and is upgraded
+// to the full option set like any other incomplete config.
+func TestLoadConfigEmptyFile(t *testing.T) {
 	dir := t.TempDir()
-	writeConfigFile(t, dir, "{invalid-json-content")
+	configPath := writeConfigFile(t, dir, " \n")
 
-	cfg := core.LoadConfig(dir)
-
-	if len(cfg.SearchDirectory) != 0 {
-		t.Fatalf("SearchDirectory = %v, want empty", cfg.SearchDirectory)
+	cfg, err := core.LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadConfig error = %v, want nil", err)
 	}
 	if cfg.VenvDir != core.DefaultVenvDir {
 		t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, core.DefaultVenvDir)
 	}
-	if len(cfg.ExcludedDirs) != len(core.DefaultExcludedDirs()) {
-		t.Fatalf("ExcludedDirs = %v, want defaults", cfg.ExcludedDirs)
+	onDisk := mustParseConfig(t, configPath)
+	if onDisk.VenvDir != core.DefaultVenvDir || onDisk.AutoRefresh == nil {
+		t.Fatalf("empty config was not upgraded on disk: %+v", onDisk)
 	}
-	if len(cfg.IncludedExtensions) != len(core.DefaultIncludedExtensions()) {
-		t.Fatalf("IncludedExtensions = %v, want defaults", cfg.IncludedExtensions)
+}
+
+// TestLoadConfigUTF8BOM checks that a config saved with a UTF-8 byte order
+// mark (as older Windows Notepad does) still loads normally.
+func TestLoadConfigUTF8BOM(t *testing.T) {
+	dir := t.TempDir()
+	writeConfigFile(t, dir, "\xef\xbb\xbf"+`{"venv_dir": "venv", "python_executable": "", "auto_refresh": false}`)
+
+	cfg, err := core.LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadConfig error = %v, want nil", err)
+	}
+	if cfg.VenvDir != "venv" {
+		t.Fatalf("VenvDir = %q, want %q", cfg.VenvDir, "venv")
+	}
+}
+
+// TestSaveConfigAtomicKeepsModeAndSymlink checks that saving replaces the
+// file without leaving temporary files behind, keeps the existing permissions,
+// writes through a symlinked config instead of replacing the link, and refuses
+// to replace a read-only config.
+func TestSaveConfigAtomicKeepsModeAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	configPath := writeConfigFile(t, dir, `{"venv_dir": "venv"}`)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(configPath, 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := core.SaveSearchDirectory(dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustParseConfig(t, configPath); got.VenvDir != "venv" || len(got.SearchDirectory) != 1 {
+		t.Fatalf("saved config = %+v, want venv_dir kept and search_directory set", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("directory holds %d entries after save, want only the config", len(entries))
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if info, err := os.Stat(configPath); err != nil || info.Mode().Perm() != 0640 {
+		t.Fatalf("config mode = %v (err %v), want 0640", info.Mode().Perm(), err)
+	}
+
+	// Symlinked config: the link stays a link and its target is updated.
+	exeDir := t.TempDir()
+	link := filepath.Join(exeDir, "runny_config.json")
+	if err := os.Symlink(configPath, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SaveSearchDirectory(exeDir, exeDir); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("config symlink was replaced (err %v)", err)
+	}
+	if got := mustParseConfig(t, configPath); len(got.SearchDirectory) != 1 || got.SearchDirectory[0] != filepath.ToSlash(exeDir) {
+		t.Fatalf("symlink target search_directory = %v, want %q", got.SearchDirectory, exeDir)
+	}
+
+	// Read-only config: refused and left unchanged.
+	if err := os.Chmod(configPath, 0444); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(configPath)
+	if err := core.SaveSearchDirectory(dir, exeDir+"x"); err == nil {
+		t.Fatal("SaveSearchDirectory error = nil, want a read-only config to be refused")
+	}
+	if after, _ := os.ReadFile(configPath); string(after) != string(before) {
+		t.Fatal("read-only config was modified")
+	}
+}
+
+// TestSaveConfigWritableFileInReadOnlyDir checks that a writable config in a
+// directory where temporary files cannot be created is still saved (in place),
+// as it was before saves became atomic. Needs a non-root Unix user, since root
+// ignores directory permissions.
+func TestSaveConfigWritableFileInReadOnlyDir(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a non-root Unix user to make a directory read-only")
+	}
+	dir := t.TempDir()
+	configPath := writeConfigFile(t, dir, `{"venv_dir": "venv"}`)
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+
+	if err := core.SaveSearchDirectory(dir, dir); err != nil {
+		t.Fatalf("SaveSearchDirectory error = %v, want the in-place fallback to succeed", err)
+	}
+	if got := mustParseConfig(t, configPath); got.VenvDir != "venv" || len(got.SearchDirectory) != 1 {
+		t.Fatalf("saved config = %+v, want venv_dir kept and search_directory set", got)
+	}
+}
+
+// TestSaveConfigReportsWriteError checks that a failed write is returned to
+// the caller instead of being silently dropped.
+func TestSaveConfigReportsWriteError(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := core.SaveSearchDirectory(missing, missing); err == nil {
+		t.Fatal("SaveSearchDirectory error = nil, want a write error for a missing directory")
 	}
 }
 
@@ -540,7 +704,7 @@ func TestLoadConfigSearchDirPointsToFile(t *testing.T) {
 	configPath := writeConfigFile(t, dir,
 		`{"search_directory": "`+filepath.ToSlash(filePath)+`"}`)
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	if len(cfg.SearchDirectory) != 0 {
 		t.Fatalf("SearchDirectory = %v, want empty when pointing to a regular file", cfg.SearchDirectory)
 	}
@@ -566,7 +730,7 @@ func TestAutoRefreshConfig(t *testing.T) {
 			"python_executable": ""
 		}`)
 
-		cfg := core.LoadConfig(dir)
+		cfg, _ := core.LoadConfig(dir)
 		if cfg.AutoRefresh == nil || !*cfg.AutoRefresh {
 			t.Fatalf("in-memory AutoRefresh = %v, want true", cfg.AutoRefresh)
 		}
@@ -588,7 +752,7 @@ func TestAutoRefreshConfig(t *testing.T) {
 			"auto_refresh": false
 		}`)
 
-		cfg := core.LoadConfig(dir)
+		cfg, _ := core.LoadConfig(dir)
 		if cfg.AutoRefresh == nil || *cfg.AutoRefresh != false {
 			t.Fatalf("in-memory AutoRefresh = %v, want false", cfg.AutoRefresh)
 		}
@@ -610,7 +774,7 @@ func TestAutoRefreshConfig(t *testing.T) {
 			"auto_refresh": true
 		}`)
 
-		cfg := core.LoadConfig(dir)
+		cfg, _ := core.LoadConfig(dir)
 		if cfg.AutoRefresh == nil || *cfg.AutoRefresh != true {
 			t.Fatalf("in-memory AutoRefresh = %v, want true", cfg.AutoRefresh)
 		}
@@ -641,7 +805,7 @@ func TestSearchDirectoryListConfig(t *testing.T) {
 			"search_directory": ["`+filepath.ToSlash(dir1)+`", "`+filepath.ToSlash(dir2)+`"]
 		}`)
 
-		cfg := core.LoadConfig(dir)
+		cfg, _ := core.LoadConfig(dir)
 
 		// In memory: both directories present with native slashes
 		if len(cfg.SearchDirectory) != 2 {
@@ -674,7 +838,7 @@ func TestSearchDirectoryListConfig(t *testing.T) {
 			"search_directory": ["`+filepath.ToSlash(dir1)+`", "`+filepath.ToSlash(dir2)+`"]
 		}`)
 
-		cfg := core.LoadConfig(dir)
+		cfg, _ := core.LoadConfig(dir)
 
 		// In memory: only the existing directory is retained
 		if len(cfg.SearchDirectory) != 1 || cfg.SearchDirectory[0] != dir1 {
@@ -698,7 +862,7 @@ func TestSearchDirectoryListConfig(t *testing.T) {
 			"search_directory": ["`+filepath.ToSlash(dir1)+`", "`+filepath.ToSlash(dir2)+`"]
 		}`)
 
-		cfg := core.LoadConfig(dir)
+		cfg, _ := core.LoadConfig(dir)
 
 		if len(cfg.SearchDirectory) != 0 {
 			t.Fatalf("in-memory SearchDirectory = %v, want empty", cfg.SearchDirectory)
@@ -716,7 +880,9 @@ func TestSearchDirectoryListConfig(t *testing.T) {
 		dir1 := filepath.Join(dir, "p1")
 		dir2 := filepath.Join(dir, "p2")
 
-		core.SaveSearchDirectories(dir, []string{dir1, dir2})
+		if err := core.SaveSearchDirectories(dir, []string{dir1, dir2}); err != nil {
+			t.Fatal(err)
+		}
 
 		disk := mustParseConfig(t, filepath.Join(dir, "runny_config.json"))
 		wantDisk := []string{filepath.ToSlash(dir1), filepath.ToSlash(dir2)}
@@ -737,7 +903,7 @@ func TestSearchDirectoryListConfig(t *testing.T) {
 			"search_directory": "`+filepath.ToSlash(spaceDir)+`"
 		}`)
 
-		cfg := core.LoadConfig(dir)
+		cfg, _ := core.LoadConfig(dir)
 		if len(cfg.SearchDirectory) != 1 || cfg.SearchDirectory[0] != spaceDir {
 			t.Fatalf("SearchDirectory = %v, want [%q]", cfg.SearchDirectory, spaceDir)
 		}
@@ -752,7 +918,7 @@ func TestSearchDirectoryListConfig(t *testing.T) {
 			"search_directory": ["`+filepath.ToSlash(spaceDir)+`"]
 		}`)
 
-		cfg2 := core.LoadConfig(dir)
+		cfg2, _ := core.LoadConfig(dir)
 		if len(cfg2.SearchDirectory) != 1 || cfg2.SearchDirectory[0] != spaceDir {
 			t.Fatalf("SearchDirectory array = %v, want [%q]", cfg2.SearchDirectory, spaceDir)
 		}

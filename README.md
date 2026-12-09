@@ -41,7 +41,9 @@ Run the binary with no arguments to start the launcher.
 
 After a script finishes you get a prompt: `Enter` returns to the launcher, `R` restarts the script, `Esc` exits.
 
-`.pyw` scripts on Windows run in the background via `pythonw.exe`; Runny stays alive until you press `Esc`, and `Ctrl+C` at the prompt kills the script.
+`.pyw` scripts run in the background (via `pythonw.exe` on Windows): `Enter` leaves the script running, `R` restarts it, and `Ctrl+C` at the prompt kills it. Background scripts still running when Runny exits are stopped.
+
+Scripts run with their own folder as the working directory.
 
 If no scripts are found, Runny asks you to pick a directory (native dialogue, or a text prompt when no GUI is available). The choice is saved.
 
@@ -49,7 +51,7 @@ If no scripts are found, Runny asks you to pick a directory (native dialogue, or
 
 ```sh
 runny                       # interactive launcher
-runny path/to/script.py     # run one script directly, then offer to run it again
+runny path/to/script.py     # run one script directly, then offer to run it again (exits with an error if the file does not exist)
 runny --register            # associate .py/.pyw with Runny (Windows only)
 runny --unregister          # remove those associations (Windows only)
 runny --version             # print the version (also -v)
@@ -80,7 +82,9 @@ runny --help                # show usage (also -h)
 | `python_executable` | When set, used verbatim for every script and disables venv/system detection. |
 | `auto_refresh` | Automatically refresh the script list in the background (default true). When true, manual F5 refresh is removed; when false, background auto-refresh is disabled and F5 manual refresh is used. |
 
-Interpreter resolution walks upward from the script's directory (up to the executable's directory) looking for `<venv_dir>`, then falls back to `python`/`python3`.
+If the file is not valid JSON (for example a trailing comma), Runny prints a warning, runs with the default settings, and never overwrites the file, so fix it by hand to get your settings back.
+
+Interpreter resolution walks upward from the script's directory (up to the executable's directory) looking for `<venv_dir>`, then falls back to `python3` (Linux/macOS) or `python.exe` (Windows).
 
 ## Build from source
 
@@ -94,11 +98,12 @@ go test ./tests
 Cross-compilation (from any OS):
 
 ```sh
-GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o runny_linux ./src
-GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -o runny_linux ./src
-GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o runny_mac   ./src
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o runny.exe   ./src
-GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o runny.exe   ./src
+GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o runny_linux_amd64       ./src
+GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -o runny_linux_arm64       ./src
+GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build -o runny_darwin_amd64      ./src
+GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o runny_darwin_arm64      ./src
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o runny_windows_amd64.exe ./src
+GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o runny_windows_arm64.exe ./src
 ```
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`, which verifies, cross-builds all six targets, and publishes them as release assets.
