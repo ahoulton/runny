@@ -15,10 +15,7 @@ func notifyShell() {
 	shell32 := syscall.NewLazyDLL("shell32.dll")
 	procSHChangeNotify := shell32.NewProc("SHChangeNotify")
 	// SHCNE_ASSOCCHANGED = 0x08000000, SHCNF_IDLIST = 0
-	_, _, err := procSHChangeNotify.Call(0x08000000, 0, 0, 0)
-	if err != nil {
-		return
-	}
+	_, _, _ = procSHChangeNotify.Call(0x08000000, 0, 0, 0)
 }
 
 func Register() error {
@@ -42,11 +39,7 @@ func Register() error {
 	if err != nil {
 		return err
 	}
-	defer func(appCmdKey registry.Key) {
-		err := appCmdKey.Close()
-		if err != nil {
-		}
-	}(appCmdKey)
+	defer func() { _ = appCmdKey.Close() }()
 	if err := appCmdKey.SetStringValue("", openCmd); err != nil {
 		return err
 	}
@@ -60,11 +53,7 @@ func Register() error {
 	if err != nil {
 		return err
 	}
-	defer func(suppKey registry.Key) {
-		err := suppKey.Close()
-		if err != nil {
-		}
-	}(suppKey)
+	defer func() { _ = suppKey.Close() }()
 	_ = suppKey.SetStringValue(".py", "")
 	_ = suppKey.SetStringValue(".pyw", "")
 
@@ -77,11 +66,7 @@ func Register() error {
 	if err != nil {
 		return err
 	}
-	defer func(progKey registry.Key) {
-		err := progKey.Close()
-		if err != nil {
-		}
-	}(progKey)
+	defer func() { _ = progKey.Close() }()
 	if err := progKey.SetStringValue("", openCmd); err != nil {
 		return err
 	}

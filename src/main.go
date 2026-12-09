@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,16 +40,24 @@ func main() {
 		}
 	}
 
+	exit(run())
+}
+
+// exit is the only way Runny ends: it stops any background scripts still
+// running before exiting, which os.Exit alone (skipping defers) would not do.
+func exit(code int) {
+	stopBackground()
+	os.Exit(code)
+}
+
+func run() int {
 	// Contain all spawned scripts in a job object so they cannot outlive Runny
 	job.Init()
 
 	exe, err := os.Executable()
 	if err != nil {
-		_, err := fmt.Fprintf(os.Stderr, "Failed to determine executable path: %v\n", err)
-		if err != nil {
-			return
-		}
-		os.Exit(1)
+		_, _ = fmt.Fprintf(os.Stderr, "Failed to determine executable path: %v\n", err)
+		return 1
 	}
 	exeDir = filepath.Dir(exe)
 
@@ -58,49 +67,60 @@ func main() {
 		switch os.Args[1] {
 		case "--register", "-register":
 			if err := register.Register(); err != nil {
-				_, err := fmt.Fprintf(os.Stderr, "Failed to register file associations: %v\n", err)
-				if err != nil {
-					return
-				}
-				os.Exit(1)
+				_, _ = fmt.Fprintf(os.Stderr, "Failed to register file associations: %v\n", err)
+				return 1
 			}
 			fmt.Println("Successfully registered Runny for .py and .pyw files.")
-			return
+			return 0
 		case "--unregister", "-unregister":
 			if err := register.Unregister(); err != nil {
-				_, err := fmt.Fprintf(os.Stderr, "Failed to unregister file associations: %v\n", err)
-				if err != nil {
-					return
-				}
-				os.Exit(1)
+				_, _ = fmt.Fprintf(os.Stderr, "Failed to unregister file associations: %v\n", err)
+				return 1
 			}
 			fmt.Println("Successfully unregistered Runny.")
-			return
+			return 0
 		}
 
 		// Direct-run mode
 		script, err := filepath.Abs(os.Args[1])
 		if err == nil {
-			if info, err := os.Stat(script); err == nil && !info.IsDir() {
-				cfg := core.LoadConfig(exeDir)
-				for {
-					action := runScript(ui, script, exeDir, directRunPrompt, cfg)
-					if action == input.ActionEnter || action == input.ActionRestart {
-						continue
-					}
-					break
-				}
-				return
+			var info os.FileInfo
+			if info, err = os.Stat(script); err == nil && info.IsDir() {
+				err = errors.New("is a directory")
 			}
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "Failed to start %s: %v\n", os.Args[1], err)
+			return 1
+		}
+
+		cfg := loadConfig()
+		for {
+			action := runScript(ui, script, exeDir, directRunPrompt, cfg)
+			if action == input.ActionEnter || action == input.ActionRestart {
+				continue
+			}
+			return 0
 		}
 	}
 
 	mainLoop(ui)
+	return 0
+}
+
+// loadConfig loads the config, warning once if the file is unreadable or
+// malformed (defaults are used and the file is left untouched).
+func loadConfig() core.Config {
+	cfg, err := core.LoadConfig(exeDir)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Using default settings: %v\n", err)
+	}
+	return cfg
 }
 
 // mainLoop runs the interactive script launcher loop.
 func mainLoop(ui *uiIO) {
-	cfg := core.LoadConfig(exeDir)
+	cfg := loadConfig()
 	searchRoots := cfg.SearchDirectory
 	if len(searchRoots) == 0 {
 		searchRoots = core.SearchPaths{exeDir}
@@ -118,7 +138,9 @@ func mainLoop(ui *uiIO) {
 				return
 			}
 
-			core.SaveSearchDirectory(exeDir, newDir)
+			if err := core.SaveSearchDirectory(exeDir, newDir); err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "Failed to save search directory: %v\n", err)
+			}
 			searchRoots = core.SearchPaths{newDir}
 			continue
 		}
