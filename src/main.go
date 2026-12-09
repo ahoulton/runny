@@ -18,7 +18,28 @@ var exeDir string
 const defaultPrompt = "Press Enter to return to the launcher, R to restart, or Esc to exit..."
 const directRunPrompt = "Press Enter to run again, R to restart, or Esc to exit..."
 
+const usageText = `Usage:
+  runny                    interactive launcher
+  runny path/to/script.py  run one script directly, then offer to run it again
+  runny --register         associate .py/.pyw with Runny (Windows only)
+  runny --unregister       remove those associations (Windows only)
+  runny --version, -v      print the version and exit
+  runny --help, -h         show this help and exit
+`
+
 func main() {
+	// Handled before job.Init and openUI so these never touch the terminal or process group.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version", "-version", "-v":
+			fmt.Printf("Runny %s\n", version)
+			return
+		case "--help", "-help", "-h":
+			fmt.Print(usageText)
+			return
+		}
+	}
+
 	exit(run())
 }
 
