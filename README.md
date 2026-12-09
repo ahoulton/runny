@@ -71,8 +71,9 @@ runny --help                # show usage (also -h)
 
 `runny_config.json` is created the first time you pick a search directory. Every field is optional. Where it lives:
 
-- If a `runny_config.json` already exists **next to the executable**, that one is used (portable mode, and every config made before Runny 1.2.0 keeps working where it is). To make an install portable, create the file there.
-- Otherwise it lives in your user config directory: `%AppData%\runny\` on Windows, `~/.config/runny/` on Linux (or `$XDG_CONFIG_HOME/runny/`), and `~/Library/Application Support/runny/` on macOS.
+- By default it lives **next to the executable** (portable). A config already there is always used.
+- Runny only uses your user config directory when it can't write next to the executable (for example in `Program Files` or `/usr/local/bin`): `%AppData%\runny\` on Windows, `$XDG_CONFIG_HOME/runny/` or `~/.config/runny/` on Linux, and `~/Library/Application Support/runny/` on macOS.
+- A config already in the user config directory (for example from Runny 1.2.0 or 1.2.1) keeps being used. If configs exist in both places, the one next to the executable wins; move or delete the other to switch.
 - If no user config directory can be found, the executable's directory is used.
 
 ```json
