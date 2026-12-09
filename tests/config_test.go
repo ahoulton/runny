@@ -599,6 +599,68 @@ func TestLoadConfigUTF8BOM(t *testing.T) {
 	}
 }
 
+// TestSaveConfigAtomicKeepsModeAndSymlink checks that saving replaces the
+// file without leaving temporary files behind, keeps the existing permissions,
+// writes through a symlinked config instead of replacing the link, and refuses
+// to replace a read-only config.
+func TestSaveConfigAtomicKeepsModeAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	configPath := writeConfigFile(t, dir, `{"venv_dir": "venv"}`)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(configPath, 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := core.SaveSearchDirectory(dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustParseConfig(t, configPath); got.VenvDir != "venv" || len(got.SearchDirectory) != 1 {
+		t.Fatalf("saved config = %+v, want venv_dir kept and search_directory set", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("directory holds %d entries after save, want only the config", len(entries))
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if info, err := os.Stat(configPath); err != nil || info.Mode().Perm() != 0640 {
+		t.Fatalf("config mode = %v (err %v), want 0640", info.Mode().Perm(), err)
+	}
+
+	// Symlinked config: the link stays a link and its target is updated.
+	exeDir := t.TempDir()
+	link := filepath.Join(exeDir, "runny_config.json")
+	if err := os.Symlink(configPath, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SaveSearchDirectory(exeDir, exeDir); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("config symlink was replaced (err %v)", err)
+	}
+	if got := mustParseConfig(t, configPath); len(got.SearchDirectory) != 1 || got.SearchDirectory[0] != filepath.ToSlash(exeDir) {
+		t.Fatalf("symlink target search_directory = %v, want %q", got.SearchDirectory, exeDir)
+	}
+
+	// Read-only config: refused and left unchanged.
+	if err := os.Chmod(configPath, 0444); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(configPath)
+	if err := core.SaveSearchDirectory(dir, exeDir+"x"); err == nil {
+		t.Fatal("SaveSearchDirectory error = nil, want a read-only config to be refused")
+	}
+	if after, _ := os.ReadFile(configPath); string(after) != string(before) {
+		t.Fatal("read-only config was modified")
+	}
+}
+
 // TestSaveConfigReportsWriteError checks that a failed write is returned to
 // the caller instead of being silently dropped.
 func TestSaveConfigReportsWriteError(t *testing.T) {

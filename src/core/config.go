@@ -219,8 +219,60 @@ func SaveConfig(dir string, cfg Config) error {
 		return err
 	}
 
-	configPath := filepath.Join(dir, configFileName)
-	return os.WriteFile(configPath, data, 0644)
+	return writeFileAtomic(filepath.Join(dir, configFileName), data)
+}
+
+// writeFileAtomic replaces path with data via a temporary file in the same
+// directory and a rename, so a full disk or a crash mid-write leaves either the
+// old file or the new one, never a truncated file (which would load as {} and
+// lose the user's settings). A symlinked config is followed so the link
+// survives, and an existing file keeps its permissions. A read-only existing
+// file is refused, as a plain write would be, rather than silently replaced.
+func writeFileAtomic(path string, data []byte) error {
+	mode := fs.FileMode(0644)
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if path, err = filepath.EvalSymlinks(path); err != nil {
+				return err
+			}
+			if info, err = os.Stat(path); err != nil {
+				return err
+			}
+		}
+		if !info.Mode().IsRegular() {
+			return &fs.PathError{Op: "write", Path: path, Err: errors.New("not a regular file")}
+		}
+		mode = info.Mode().Perm()
+		if mode&0200 == 0 {
+			return &fs.PathError{Op: "write", Path: path, Err: fs.ErrPermission}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		// CreateTemp uses 0600; match the file being replaced (or 0644).
+		err = os.Chmod(tmpPath, mode)
+	}
+	if err == nil {
+		err = os.Rename(tmpPath, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+	}
+	return err
 }
 
 // SaveSearchDirectory updates only the search directory in the config file,
