@@ -1,0 +1,4 @@
+# README.md and AGENTS.md are checked out with CRLF line endings on every
+# platform, and stored normalised, so an editor or tool that writes LF can no
+# longer flip the whole file in a diff.
+*.md text eol=crlf
