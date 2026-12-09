@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -236,24 +237,80 @@ func readConfig(dir string) (cfg Config, needsUpgrade bool, err error) {
 	return cfg, needsUpgrade, nil
 }
 
-// ConfigDir returns the directory that holds runny_config.json. A config file
-// that already exists next to the executable keeps being used, so portable
-// installs and every config written before 1.2.0 carry on working untouched.
-// Otherwise the per-user config directory (os.UserConfigDir()/runny) is used,
-// which stays writable when the executable lives somewhere read-only. If that
-// cannot be determined, the executable's directory is used as before.
+// ConfigDir returns the directory that holds runny_config.json. Portable is
+// the default: the config lives next to the executable, and the per-user
+// config directory (os.UserConfigDir()/runny) is only used when Runny cannot
+// write next to the executable (e.g. /usr/local/bin or Program Files). In
+// order:
+//  1. A config that already exists next to the executable (every install from
+//     before 1.2.0, and any portable install).
+//  2. A config that already exists in the user config directory (created by
+//     1.2.0/1.2.1, or by an earlier run where the exe directory was read-only).
+//  3. No config anywhere yet: the executable's directory if a file can be
+//     created there, otherwise the user config directory.
+//
+// If the user config directory cannot be determined, the executable's
+// directory is used.
 func ConfigDir(exeDir string) string {
 	// Anything other than "does not exist" (including a permission error)
-	// keeps the old location, so its error is reported instead of silently
-	// switching to a different config.
-	if _, err := os.Stat(filepath.Join(exeDir, configFileName)); !errors.Is(err, fs.ErrNotExist) {
+	// counts as existing, so its error is reported instead of silently
+	// switching away from the portable config.
+	if exists(filepath.Join(exeDir, configFileName)) {
 		return exeDir
 	}
-	userDir, err := os.UserConfigDir()
+	userDir, err := userConfigDir()
 	if err != nil || !filepath.IsAbs(userDir) {
 		return exeDir
 	}
-	return filepath.Join(userDir, "runny")
+	userDir = filepath.Join(userDir, "runny")
+	// Unlike the exe side, only a config that is definitely there counts: an
+	// unreadable user config dir (e.g. a root-owned ~/.config) must not stop
+	// a writable exe dir from being used.
+	if _, err := os.Stat(filepath.Join(userDir, configFileName)); err == nil {
+		return userDir
+	}
+	if dirWritable(exeDir) {
+		return exeDir
+	}
+	return userDir
+}
+
+// userConfigDir is os.UserConfigDir (%AppData% on Windows,
+// ~/Library/Application Support on macOS, $XDG_CONFIG_HOME or ~/.config on
+// other Unix systems), except that a relative $XDG_CONFIG_HOME is ignored in
+// favour of ~/.config, as the XDG Base Directory spec requires, rather than
+// being an error.
+func userConfigDir() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		switch runtime.GOOS {
+		case "windows", "darwin", "ios", "plan9":
+		default:
+			if home := os.Getenv("HOME"); filepath.IsAbs(home) {
+				return filepath.Join(home, ".config"), nil
+			}
+		}
+	}
+	return dir, err
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// dirWritable reports whether a file can be created in dir, by creating and
+// removing a temporary one. Permission bits alone are not enough: Windows ACLs
+// (e.g. Program Files) and read-only mounts are only found out by trying.
+func dirWritable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".runny-write-test-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
 }
 
 // SaveConfig writes the configuration to the config file, preserving any
