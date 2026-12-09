@@ -156,3 +156,29 @@ func TestConfigDirRelativeXDGIgnored(t *testing.T) {
 		t.Fatalf("ConfigDir = %q, want %q", got, want)
 	}
 }
+
+// TestConfigDirUnreadableUserDirStaysPortable checks that a user config
+// directory that cannot be read (e.g. a root-owned ~/.config) does not stop a
+// writable executable directory from being used.
+func TestConfigDirUnreadableUserDirStaysPortable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, ".config"))
+	locked := filepath.Join(home, ".config")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if _, err := os.Stat(filepath.Join(locked, "runny", "runny_config.json")); err == nil || os.IsNotExist(err) {
+		t.Skip("directory permissions are not enforced here (running as root or on Windows)")
+	}
+
+	exeDir := t.TempDir()
+	if got := core.ConfigDir(exeDir); got != exeDir {
+		t.Fatalf("ConfigDir = %q, want the writable executable directory %q", got, exeDir)
+	}
+}

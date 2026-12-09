@@ -254,7 +254,7 @@ func readConfig(dir string) (cfg Config, needsUpgrade bool, err error) {
 func ConfigDir(exeDir string) string {
 	// Anything other than "does not exist" (including a permission error)
 	// counts as existing, so its error is reported instead of silently
-	// switching to a different config.
+	// switching away from the portable config.
 	if exists(filepath.Join(exeDir, configFileName)) {
 		return exeDir
 	}
@@ -263,7 +263,10 @@ func ConfigDir(exeDir string) string {
 		return exeDir
 	}
 	userDir = filepath.Join(userDir, "runny")
-	if exists(filepath.Join(userDir, configFileName)) {
+	// Unlike the exe side, only a config that is definitely there counts: an
+	// unreadable user config dir (e.g. a root-owned ~/.config) must not stop
+	// a writable exe dir from being used.
+	if _, err := os.Stat(filepath.Join(userDir, configFileName)); err == nil {
 		return userDir
 	}
 	if dirWritable(exeDir) {
