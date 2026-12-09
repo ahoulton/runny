@@ -3,6 +3,7 @@ package tests
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"runny/src/core"
@@ -56,7 +57,7 @@ func TestConfigDirUsesUserConfigDir(t *testing.T) {
 	if _, err := os.Stat(got); !os.IsNotExist(err) {
 		t.Fatalf("LoadConfig created %s; only a save should", got)
 	}
-	if cfg.VenvDir != core.DefaultVenvDir {
+	if !slices.Equal(cfg.VenvDir, core.DefaultVenvDirs()) {
 		t.Fatalf("VenvDir = %q, want default", cfg.VenvDir)
 	}
 

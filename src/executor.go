@@ -24,8 +24,8 @@ func runScript(ui *uiIO, script string, args []string, appExeDir, promptText str
 
 	usePythonW := isPyw && runtime.GOOS == "windows"
 
-	python := core.FindPythonForScript(script, appExeDir, usePythonW, cfg)
-	cmd := exec.Command(python[0], slices.Concat(python[1:], []string{script}, args)...)
+	pythonExe := core.FindPythonForScript(script, appExeDir, usePythonW, cfg)
+	cmd := exec.Command(pythonExe, slices.Concat([]string{script}, args)...)
 	cmd.Dir = filepath.Dir(script)
 
 	ui.setTitle("Runny (" + filename + ")")

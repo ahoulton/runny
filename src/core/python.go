@@ -1,22 +1,24 @@
 package core
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
-// FindPythonForScript returns the command (interpreter plus any leading
-// arguments) used to run script. If the config specifies an explicit
-// python_executable, it is returned verbatim and no detection happens.
-// Otherwise it walks upwards from the script's directory to exeDir looking
-// for the configured venv directory, and falls back to SystemPythonCommand.
-func FindPythonForScript(script, appExeDir string, usePythonW bool, cfg Config) []string {
+// FindPythonForScript returns the interpreter used to run script. If the
+// config specifies an explicit python_executable, it is returned verbatim and
+// no detection happens. Otherwise it walks upwards from the script's directory
+// to exeDir, trying each configured venv directory in order at every level,
+// and falls back to SystemPython.
+func FindPythonForScript(script, appExeDir string, usePythonW bool, cfg Config) string {
 	// Explicit interpreter override from the config takes precedence.
 	if cfg.PythonExecutable != "" {
-		return []string{cfg.PythonExecutable}
+		return cfg.PythonExecutable
 	}
 
 	scriptDir := filepath.Dir(script)
@@ -25,19 +27,21 @@ func FindPythonForScript(script, appExeDir string, usePythonW bool, cfg Config) 
 	normExeDir, _ := filepath.Abs(appExeDir)
 
 	for {
-		var venvPython string
-		if runtime.GOOS == "windows" {
-			if usePythonW {
-				venvPython = filepath.Join(currentDir, cfg.VenvDir, "Scripts", "pythonw.exe")
+		for _, venvDir := range cfg.VenvDir {
+			var venvPython string
+			if runtime.GOOS == "windows" {
+				if usePythonW {
+					venvPython = filepath.Join(currentDir, venvDir, "Scripts", "pythonw.exe")
+				} else {
+					venvPython = filepath.Join(currentDir, venvDir, "Scripts", "python.exe")
+				}
 			} else {
-				venvPython = filepath.Join(currentDir, cfg.VenvDir, "Scripts", "python.exe")
+				venvPython = filepath.Join(currentDir, venvDir, "bin", "python3")
 			}
-		} else {
-			venvPython = filepath.Join(currentDir, cfg.VenvDir, "bin", "python3")
-		}
 
-		if info, err := os.Stat(venvPython); err == nil && !info.IsDir() {
-			return []string{venvPython}
+			if isFile(venvPython) {
+				return venvPython
+			}
 		}
 
 		normCurrent, _ := filepath.Abs(currentDir)
@@ -52,24 +56,94 @@ func FindPythonForScript(script, appExeDir string, usePythonW bool, cfg Config) 
 		currentDir = parent
 	}
 
-	return SystemPythonCommand(runtime.GOOS, usePythonW, exec.LookPath)
+	return SystemPython(runtime.GOOS, usePythonW, DefaultSystemEnv())
 }
 
-// SystemPythonCommand returns the interpreter command used when no venv or
-// override applies. On Windows the py launcher (pyw for windowed scripts) is
-// preferred when lookPath finds it, because a bare python.exe is often the
-// Microsoft Store stub that opens the Store instead of running anything. The
-// explicit -3 also stops the launcher acting on shebang lines.
-func SystemPythonCommand(goos string, usePythonW bool, lookPath func(string) (string, error)) []string {
+// SystemEnv is what SystemPython needs from the machine, so tests can
+// substitute fakes.
+type SystemEnv struct {
+	LookPath     func(file string) (string, error)
+	LocalAppData string
+	// ProbeLauncher asks the py launcher at path for the interpreter it would
+	// run (sys.executable).
+	ProbeLauncher func(path string) (string, error)
+	IsFile        func(path string) bool
+}
+
+// DefaultSystemEnv returns the real SystemEnv for this machine.
+func DefaultSystemEnv() SystemEnv {
+	return SystemEnv{
+		LookPath:      exec.LookPath,
+		LocalAppData:  os.Getenv("LOCALAPPDATA"),
+		ProbeLauncher: probeLauncher,
+		IsFile:        isFile,
+	}
+}
+
+// SystemPython returns the interpreter used when no venv or override applies:
+// python3 outside Windows. On Windows, in order:
+//  1. python.exe (pythonw.exe for windowed scripts) found on PATH, unless it
+//     is under %LOCALAPPDATA%\Microsoft\WindowsApps, where it is usually the
+//     Store stub that opens the Store instead of running anything. This keeps
+//     an activated venv, conda, pyenv-win or Scoop Python in charge.
+//  2. The interpreter the py launcher reports for -3, run directly rather than
+//     through the launcher so Runny's process is the script itself (killing it
+//     on R or Ctrl+C really stops the script). For windowed scripts the
+//     pythonw.exe beside it is used when present.
+//  3. Bare python.exe / pythonw.exe, as before.
+func SystemPython(goos string, usePythonW bool, env SystemEnv) string {
 	if goos != "windows" {
-		return []string{"python3"}
+		return "python3"
 	}
-	launcher, fallback := "py", "python.exe"
+	name := "python.exe"
 	if usePythonW {
-		launcher, fallback = "pyw", "pythonw.exe"
+		name = "pythonw.exe"
 	}
-	if path, err := lookPath(launcher); err == nil && path != "" {
-		return []string{path, "-3"}
+
+	if path, err := env.LookPath(name); err == nil && path != "" && !isStoreAlias(path, env.LocalAppData) {
+		return path
 	}
-	return []string{fallback}
+
+	if launcher, err := env.LookPath("py"); err == nil && launcher != "" {
+		if exe, err := env.ProbeLauncher(launcher); err == nil && filepath.IsAbs(exe) && env.IsFile(exe) {
+			if usePythonW {
+				if w := filepath.Join(filepath.Dir(exe), "pythonw.exe"); env.IsFile(w) {
+					return w
+				}
+			}
+			return exe
+		}
+	}
+
+	return name
+}
+
+// isStoreAlias reports whether path is inside the WindowsApps directory that
+// holds Microsoft Store app execution aliases. With LOCALAPPDATA unset nothing
+// is treated as an alias.
+func isStoreAlias(path, localAppData string) bool {
+	if localAppData == "" {
+		return false
+	}
+	aliasDir := strings.ToLower(filepath.Clean(filepath.Join(localAppData, "Microsoft", "WindowsApps")))
+	dir := strings.ToLower(filepath.Clean(filepath.Dir(path)))
+	return dir == aliasDir || strings.HasPrefix(dir, aliasDir+string(filepath.Separator))
+}
+
+// probeLauncher runs the py launcher once to find the Python 3 interpreter it
+// would use. Stdin is closed and the call is bounded so a launcher that wants
+// to prompt (e.g. to install a runtime) cannot hang Runny.
+func probeLauncher(launcher string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, launcher, "-3", "-c", "import sys; sys.stdout.write(sys.executable or '')").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }

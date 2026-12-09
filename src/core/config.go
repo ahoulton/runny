@@ -59,12 +59,32 @@ func (s SearchPaths) MarshalJSON() ([]byte, error) {
 	return json.Marshal([]string(s))
 }
 
+// VenvDirs is the venv_dir option: one directory name or a list of them. Like
+// SearchPaths it accepts a JSON string or array and writes a single entry back
+// as a plain string, so configs from before lists were allowed stay unchanged.
+type VenvDirs []string
+
+// UnmarshalJSON accepts a JSON string or array of strings; empty entries are dropped.
+func (v *VenvDirs) UnmarshalJSON(data []byte) error {
+	var paths SearchPaths
+	if err := paths.UnmarshalJSON(data); err != nil {
+		return fmt.Errorf("venv_dir must be a string or list of strings")
+	}
+	*v = VenvDirs(paths)
+	return nil
+}
+
+// MarshalJSON writes a single entry as a string and several as an array.
+func (v VenvDirs) MarshalJSON() ([]byte, error) {
+	return SearchPaths(v).MarshalJSON()
+}
+
 // Config represents the persistent configuration for Runny.
 type Config struct {
 	SearchDirectory    SearchPaths `json:"search_directory"`
 	ExcludedDirs       []string    `json:"excluded_dirs"` // names at any depth, or paths relative to SearchDirectory
 	IncludedExtensions []string    `json:"included_extensions"`
-	VenvDir            string      `json:"venv_dir"`
+	VenvDir            VenvDirs    `json:"venv_dir"`
 	PythonExecutable   string      `json:"python_executable"`
 	AutoRefresh        *bool       `json:"auto_refresh"`
 }
@@ -95,9 +115,11 @@ func DefaultIncludedExtensions() []string {
 	return []string{".py", ".pyw"}
 }
 
-// DefaultVenvDir is the virtual environment directory name searched for
-// while resolving the Python interpreter.
-const DefaultVenvDir = ".venv"
+// DefaultVenvDirs returns the virtual environment directory names searched
+// for, in order, while resolving the Python interpreter.
+func DefaultVenvDirs() VenvDirs {
+	return VenvDirs{".venv", "venv"}
+}
 
 // DefaultAutoRefresh is whether the script list is automatically refreshed in the background.
 const DefaultAutoRefresh = true
@@ -111,8 +133,8 @@ func (c *Config) applyDefaults() {
 	if len(c.IncludedExtensions) == 0 {
 		c.IncludedExtensions = DefaultIncludedExtensions()
 	}
-	if c.VenvDir == "" {
-		c.VenvDir = DefaultVenvDir
+	if len(c.VenvDir) == 0 {
+		c.VenvDir = DefaultVenvDirs()
 	}
 	if c.AutoRefresh == nil {
 		v := DefaultAutoRefresh
@@ -209,7 +231,7 @@ func readConfig(dir string) (cfg Config, needsUpgrade bool, err error) {
 	// newer option keys added with their defaults, once, in LoadConfig.
 	_, hasPythonExe := raw["python_executable"]
 	_, hasAutoRefresh := raw["auto_refresh"]
-	needsUpgrade = cfg.ExcludedDirs == nil || len(cfg.IncludedExtensions) == 0 || cfg.VenvDir == "" || !hasPythonExe || !hasAutoRefresh
+	needsUpgrade = cfg.ExcludedDirs == nil || len(cfg.IncludedExtensions) == 0 || len(cfg.VenvDir) == 0 || !hasPythonExe || !hasAutoRefresh
 	cfg.applyDefaults()
 	return cfg, needsUpgrade, nil
 }
