@@ -25,7 +25,7 @@ func TestIncludedExtensionsNormalise(t *testing.T) {
 		}
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.SearchDirectory = core.SearchPaths{scriptDir}
 	cfg.IncludedExtensions = []string{" PYW ", ".PYI", "", "   "} // whitespace, no leading dots, mixed case, blanks
 
@@ -60,7 +60,7 @@ func TestDiscoveryIsRecursiveAndSorted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.SearchDirectory = core.SearchPaths{scriptDir}
 	got := core.FindScripts(scriptDir, cfg)
 
@@ -95,7 +95,7 @@ func TestVenvWalksUpwardsFromScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.VenvDir = "virtual"
 	script := filepath.Join(dir, "proj", "s.py")
 
@@ -103,7 +103,7 @@ func TestVenvWalksUpwardsFromScript(t *testing.T) {
 		t.Fatalf("venv lookup = %q, want %q", got, venvPython)
 	}
 
-	defaultCfg := core.LoadConfig(dir)
+	defaultCfg, _ := core.LoadConfig(dir)
 	wantFallback := "python.exe"
 	if runtime.GOOS != "windows" {
 		wantFallback = "python3"
@@ -144,7 +144,7 @@ func TestWalkStopsAtExeDir(t *testing.T) {
 		}
 	}
 
-	cfg := core.LoadConfig(exeDir)
+	cfg, _ := core.LoadConfig(exeDir)
 	cfg.VenvDir = "virtual"
 	script := filepath.Join(scriptDir, "s.py")
 
@@ -171,7 +171,7 @@ func TestPythonExecutableOverrideWins(t *testing.T) {
 		}
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.VenvDir = "virtual"
 	cfg.PythonExecutable = "C:/tools/python.exe"
 
@@ -184,7 +184,7 @@ func TestPythonExecutableOverrideWins(t *testing.T) {
 // interpreter name is returned (platform-specific).
 func TestFallbackToSystemPython(t *testing.T) {
 	dir := t.TempDir()
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	script := filepath.Join(dir, "s.py")
 
 	wantDefault := "python.exe"
@@ -219,7 +219,7 @@ func TestVenvPythonW(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.VenvDir = "virtual"
 	script := filepath.Join(dir, "proj", "s.pyw")
 
@@ -232,7 +232,7 @@ func TestVenvPythonW(t *testing.T) {
 // or empty root returns an empty slice without error or panic.
 func TestFindScriptsNonExistentDirectory(t *testing.T) {
 	dir := t.TempDir()
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 
 	nonExistent := filepath.Join(dir, "missing")
 	if got := core.FindScripts(nonExistent, cfg); len(got) != 0 {
@@ -258,7 +258,7 @@ func TestFindScriptsDirectoryWithExtensionIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	cfg.SearchDirectory = core.SearchPaths{scriptDir}
 	got := core.FindScripts(scriptDir, cfg)
 
@@ -289,7 +289,7 @@ func TestFindAllScriptsMultipleRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := core.LoadConfig(dir)
+	cfg, _ := core.LoadConfig(dir)
 	got := core.FindAllScripts([]string{root1, root2}, cfg)
 	want := []string{s1, s2}
 	if len(got) != 2 || got[0] != s1 || got[1] != s2 {
@@ -299,6 +299,22 @@ func TestFindAllScriptsMultipleRoots(t *testing.T) {
 	gotOverlap := core.FindAllScripts([]string{root1, root1, root2}, cfg)
 	if len(gotOverlap) != 2 || gotOverlap[0] != s1 || gotOverlap[1] != s2 {
 		t.Fatalf("FindAllScripts deduplication failed: %v", gotOverlap)
+	}
+}
+
+// TestGetRelPathDotDotPrefixedFolder checks that a folder whose name merely
+// starts with ".." (e.g. "..hidden") is still treated as inside the root.
+func TestGetRelPathDotDotPrefixedFolder(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "..hidden", "a.py")
+
+	if got, want := core.GetRelPath(script, []string{root}), "..hidden/a.py"; got != want {
+		t.Fatalf("GetRelPath = %q, want %q", got, want)
+	}
+
+	outside := filepath.Join(filepath.Dir(root), "a.py")
+	if got, want := core.GetRelPath(outside, []string{root}), filepath.ToSlash(outside); got != want {
+		t.Fatalf("GetRelPath(outside) = %q, want %q", got, want)
 	}
 }
 

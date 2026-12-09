@@ -10,12 +10,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// jobHandle holds the process-wide job object that contains every spawned
-// Python script. It is never closed explicitly: when Runny exits, process
-// teardown closes the last handle of the unnamed job, and Windows responds
-// by terminating everything still in the job.
-var _ windows.Handle
-
 // Init assigns Runny to an unnamed job object with
 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so no spawned script can outlive
 // Runny, even after a crash or taskkill. Children created with plain
@@ -29,10 +23,7 @@ var _ windows.Handle
 func Init() {
 	handle, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		_, err := fmt.Fprintf(os.Stderr, "Failed to enable child process containment: %v\n", err)
-		if err != nil {
-			return
-		}
+		_, _ = fmt.Fprintf(os.Stderr, "Failed to enable child process containment: %v\n", err)
 		return
 	}
 
@@ -45,21 +36,17 @@ func Init() {
 		uint32(unsafe.Sizeof(info)),
 	); err != nil {
 		_ = windows.CloseHandle(handle)
-		_, err := fmt.Fprintf(os.Stderr, "Failed to enable child process containment: %v\n", err)
-		if err != nil {
-			return
-		}
+		_, _ = fmt.Fprintf(os.Stderr, "Failed to enable child process containment: %v\n", err)
 		return
 	}
 
 	if err := windows.AssignProcessToJobObject(handle, windows.CurrentProcess()); err != nil {
 		_ = windows.CloseHandle(handle)
-		_, err := fmt.Fprintf(os.Stderr, "Failed to enable child process containment: %v\n", err)
-		if err != nil {
-			return
-		}
+		_, _ = fmt.Fprintf(os.Stderr, "Failed to enable child process containment: %v\n", err)
 		return
 	}
 
-	_ = handle
+	// The job handle is deliberately never closed: when Runny exits, process
+	// teardown closes the last handle of the unnamed job, and Windows responds
+	// by terminating everything still in the job.
 }

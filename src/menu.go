@@ -24,19 +24,22 @@ func chooseScript(ui *uiIO, scripts, searchRoots []string, cfg core.Config) (str
 	}
 
 	ui.setTitle("Runny")
+	quit := make(chan struct{})
 	m := &menuModel{
-		scripts:     scripts,
 		searchRoots: searchRoots,
 		cfg:         cfg,
 		autoRefresh: cfg.AutoRefresh != nil && *cfg.AutoRefresh,
+		quit:        quit,
 	}
+	m.setScripts(scripts)
 	_, err := tea.NewProgram(m, tea.WithInput(ui.in), tea.WithOutput(ui.out)).Run()
+	close(quit)
 	if errors.Is(err, tea.ErrInterrupted) {
 		return "", false
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to initialise terminal: %v\n", err)
-		os.Exit(1)
+		exit(1)
 	}
 	return m.choice, m.choice != ""
 }
@@ -44,16 +47,24 @@ func chooseScript(ui *uiIO, scripts, searchRoots []string, cfg core.Config) (str
 type scriptsScannedMsg []string
 
 // scanAfter rescans 2 seconds after the previous scan finished, so scans never
-// run back to back.
-func scanAfter(roots []string, cfg core.Config) tea.Cmd {
+// run back to back. Once quit is closed (the menu has exited) the pending scan
+// is skipped so it does not compete with the script for disk.
+func scanAfter(roots []string, cfg core.Config, quit <-chan struct{}) tea.Cmd {
 	return func() tea.Msg {
-		time.Sleep(2 * time.Second)
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-quit:
+			return nil
+		case <-timer.C:
+		}
 		return scriptsScannedMsg(core.FindAllScripts(roots, cfg))
 	}
 }
 
 type menuModel struct {
 	scripts      []string
+	labels       map[string]string // display label per script, rebuilt when the list changes
 	searchRoots  []string
 	cfg          core.Config
 	autoRefresh  bool
@@ -63,22 +74,28 @@ type menuModel struct {
 	height       int
 	choice       string
 	done         bool
+	quit         <-chan struct{}
 }
 
 func (m *menuModel) Init() tea.Cmd {
 	if m.autoRefresh {
-		return scanAfter(m.searchRoots, m.cfg)
+		return scanAfter(m.searchRoots, m.cfg, m.quit)
 	}
 	return nil
 }
 
-// setScripts replaces the script list, keeping the selected path selected.
+// setScripts replaces the script list, keeping the selected path selected,
+// and rebuilds the display labels so View does not stat files on every render.
 func (m *menuModel) setScripts(next []string) {
 	var prev string
 	if filtered := filterScripts(m.scripts, m.query); m.selected < len(filtered) {
 		prev = filtered[m.selected]
 	}
 	m.scripts = next
+	m.labels = make(map[string]string, len(next))
+	for _, s := range next {
+		m.labels[s] = core.GetRelPath(s, m.searchRoots)
+	}
 	if prev == "" {
 		return
 	}
@@ -129,7 +146,7 @@ func (m *menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !slices.Equal(m.scripts, msg) {
 			m.setScripts(msg)
 		}
-		cmd = scanAfter(m.searchRoots, m.cfg)
+		cmd = scanAfter(m.searchRoots, m.cfg, m.quit)
 	case tea.PasteMsg:
 		m.appendQuery(msg.Content)
 	case tea.KeyPressMsg:
@@ -200,7 +217,7 @@ func (m *menuModel) View() tea.View {
 	}
 	visibleEnd := min(m.scrollOffset+m.maxVisible(), len(filtered))
 	for i := m.scrollOffset; i < visibleEnd; i++ {
-		rel := core.GetRelPath(filtered[i], m.searchRoots)
+		rel := m.labels[filtered[i]]
 		if i == m.selected {
 			lines = append(lines, "\x1b[1;32m> "+rel+"\x1b[0m")
 		} else {

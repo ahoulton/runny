@@ -161,7 +161,7 @@ func GetRelPath(script string, searchRoots []string) string {
 			continue
 		}
 		rel, err := filepath.Rel(root, script)
-		if err == nil && !strings.HasPrefix(rel, "..") && rel != "." {
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			matchedRoot = root
 			relPath = filepath.ToSlash(rel)
 			break

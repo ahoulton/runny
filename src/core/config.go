@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,30 +124,21 @@ func (c *Config) applyDefaults() {
 // and edit them. The saved search_directory value is preserved verbatim —
 // even when it points to a directory that no longer exists (it is only
 // dropped at load time, not erased from disk).
-func LoadConfig(dir string) Config {
-	configPath := filepath.Join(dir, configFileName)
-
-	var cfg Config
-	var raw map[string]json.RawMessage
-
-	data, err := os.ReadFile(configPath)
-	fileExists := err == nil
-	if fileExists {
-		_ = json.Unmarshal(data, &cfg)
-		_ = json.Unmarshal(data, &raw)
+//
+// If the file exists but cannot be read or parsed, LoadConfig returns the
+// built-in defaults together with a non-nil error and never writes to the
+// file, so a typo cannot wipe the user's settings.
+func LoadConfig(dir string) (Config, error) {
+	cfg, needsUpgrade, err := readConfig(dir)
+	if err != nil {
+		cfg = Config{}
+		cfg.applyDefaults()
+		return cfg, err
 	}
 
 	// Remember the on-disk search_directory so the upgrade write-back below,
 	// and nothing else, loses it when the directory is temporarily missing.
 	savedSearch := slices.Clone(cfg.SearchDirectory)
-
-	// Auto-upgrade: an old config (or any config missing an option) gets the
-	// newer option keys added with their defaults, once, right here.
-	_, hasPythonExe := raw["python_executable"]
-	_, hasAutoRefresh := raw["auto_refresh"]
-	needsUpgrade := fileExists &&
-		(cfg.ExcludedDirs == nil || len(cfg.IncludedExtensions) == 0 || cfg.VenvDir == "" || !hasPythonExe || !hasAutoRefresh)
-	cfg.applyDefaults()
 
 	// Convert forward slashes back to OS-specific path and validate that
 	// directories still exist; otherwise drop them in memory (the launcher will
@@ -163,36 +157,88 @@ func LoadConfig(dir string) Config {
 	if needsUpgrade {
 		upgraded := cfg
 		upgraded.SearchDirectory = savedSearch
-		SaveConfig(dir, upgraded)
+		// Best-effort: a failed upgrade is retried on the next launch.
+		_ = SaveConfig(dir, upgraded)
 	}
 
-	return cfg
+	return cfg, nil
+}
+
+// readConfig parses the config file with defaults applied, leaving
+// search_directory exactly as written. needsUpgrade reports whether an existing
+// file lacks any of the newer option keys. A missing file is not an error;
+// an unreadable or malformed one is, and the caller must not write the file
+// back in that case.
+func readConfig(dir string) (cfg Config, needsUpgrade bool, err error) {
+	configPath := filepath.Join(dir, configFileName)
+
+	data, err := os.ReadFile(configPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		cfg.applyDefaults()
+		return cfg, false, nil
+	}
+	if err != nil {
+		return Config{}, false, fmt.Errorf("cannot read %s: %w", configPath, err)
+	}
+
+	// Editors such as older Windows Notepad prefix UTF-8 files with a BOM,
+	// which encoding/json rejects.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+
+	// An empty file holds no settings to lose, so treat it as "{}".
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = []byte("{}")
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return Config{}, false, fmt.Errorf("cannot parse %s: %w", configPath, err)
+	}
+	if raw == nil {
+		return Config{}, false, fmt.Errorf("cannot parse %s: top-level value must be a JSON object", configPath)
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, false, fmt.Errorf("cannot parse %s: %w", configPath, err)
+	}
+
+	// Auto-upgrade: an old config (or any config missing an option) gets the
+	// newer option keys added with their defaults, once, in LoadConfig.
+	_, hasPythonExe := raw["python_executable"]
+	_, hasAutoRefresh := raw["auto_refresh"]
+	needsUpgrade = cfg.ExcludedDirs == nil || len(cfg.IncludedExtensions) == 0 || cfg.VenvDir == "" || !hasPythonExe || !hasAutoRefresh
+	cfg.applyDefaults()
+	return cfg, needsUpgrade, nil
 }
 
 // SaveConfig writes the configuration to the config file, preserving any
 // user options (search_directory, excluded_dirs, ...) rather than erasing
 // them with a fresh struct.
-func SaveConfig(dir string, cfg Config) {
+func SaveConfig(dir string, cfg Config) error {
 	data, err := json.MarshalIndent(cfg, "", "    ")
 	if err != nil {
-		return
+		return err
 	}
 
 	configPath := filepath.Join(dir, configFileName)
-	_ = os.WriteFile(configPath, data, 0644)
+	return os.WriteFile(configPath, data, 0644)
 }
 
 // SaveSearchDirectory updates only the search directory in the config file,
 // keeping all other user options exactly as they currently are on disk.
-func SaveSearchDirectory(dir, searchDir string) {
-	SaveSearchDirectories(dir, []string{searchDir})
+func SaveSearchDirectory(dir, searchDir string) error {
+	return SaveSearchDirectories(dir, []string{searchDir})
 }
 
 // SaveSearchDirectories updates the search directories in the config file,
-// keeping all other user options exactly as they currently are on disk.
-func SaveSearchDirectories(dir string, searchDirs []string) {
+// keeping all other user options exactly as they currently are on disk. If the
+// existing file cannot be read or parsed it is left untouched and the error is
+// returned, rather than replacing the user's settings with defaults.
+func SaveSearchDirectories(dir string, searchDirs []string) error {
 	// Load the on-disk config so custom options survive the save.
-	cfg := LoadConfig(dir)
+	cfg, _, err := readConfig(dir)
+	if err != nil {
+		return err
+	}
 
 	var paths SearchPaths
 	for _, searchDir := range searchDirs {
@@ -200,7 +246,7 @@ func SaveSearchDirectories(dir string, searchDirs []string) {
 	}
 	cfg.SearchDirectory = paths
 
-	SaveConfig(dir, cfg)
+	return SaveConfig(dir, cfg)
 }
 
 // PickDirectory opens a native directory picker dialogue.
