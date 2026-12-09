@@ -52,6 +52,8 @@ runny                       # interactive launcher
 runny path/to/script.py     # run one script directly, then offer to run it again
 runny --register            # associate .py/.pyw with Runny (Windows only)
 runny --unregister          # remove those associations (Windows only)
+runny --version             # print the version (also -v)
+runny --help                # show usage (also -h)
 ```
 
 ## Configuration
